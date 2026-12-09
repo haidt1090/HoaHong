@@ -1,0 +1,8 @@
+*
+!package*.json
+!server.mjs
+!catalog-excel.mjs
+!style.css
+!asset-lookup.js
+!catalog-filters.js
+!notifications.js

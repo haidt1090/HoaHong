@@ -1,0 +1,25 @@
+name: kho
+services:
+  kho:
+    build: .
+    image: ycao-kho:local
+    restart: unless-stopped
+    init: true
+    environment:
+      KHO_HOST: "0.0.0.0"
+      KHO_PORT: "8000"
+      KHO_DB: /data/kho.sqlite
+      KHO_HTTPS: "1"
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - type: bind
+        source: /home/kho/data
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/kho/login').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
