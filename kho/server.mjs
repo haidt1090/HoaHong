@@ -133,10 +133,14 @@ const permissionGroups = {
 };
 db.exec('CREATE TABLE IF NOT EXISTS account_permission (account INTEGER REFERENCES account(id) ON DELETE CASCADE, permission TEXT NOT NULL, PRIMARY KEY(account,permission))');
 db.exec('CREATE TABLE IF NOT EXISTS account_permission_custom (account INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE)');
-const permissionEligible = (role,key) => ['warehouse_in','counter_in'].includes(key) ? role === 'admin' :
+const defaultPermission = (role,key) => ['warehouse_in','counter_in'].includes(key) ? role === 'admin' :
   key.startsWith('stock_') || ['counter_out','asset_review','asset_handover'].includes(key) ? isManagerRole(role) : true;
-const hasPermission = (user,key) => permissionEligible(user.role,key) && (!db.prepare('SELECT 1 FROM account_permission_custom WHERE account=?').get(user.id) ||
-  Boolean(db.prepare('SELECT 1 FROM account_permission WHERE account=? AND permission=?').get(user.id,key)));
+const warehousePermissions = Object.keys(permissionGroups['Kho thuốc']);
+const permissionEligible = (role,key) => warehousePermissions.includes(key) || defaultPermission(role,key);
+const hasPermission = (user,key) => db.prepare('SELECT 1 FROM account_permission_custom WHERE account=?').get(user.id)
+  ? permissionEligible(user.role,key) && Boolean(db.prepare('SELECT 1 FROM account_permission WHERE account=? AND permission=?').get(user.id,key))
+  : defaultPermission(user.role,key);
+const canAccessStock = user => manages(user) || Boolean(user && warehousePermissions.some(key => hasPermission(user,key)));
 const actionPermissions = {
   archive:'stock_delete',restore:'stock_delete',editExpiry:'stock_edit',
   receive:'warehouse_in',adjustStock:'warehouse_in',completeReceipt:'warehouse_in',
@@ -146,6 +150,7 @@ const actionPermissions = {
 function requiredPermissions(action,data) {
   if (action === 'medicine') return [data.get('id')?.trim() ? 'stock_edit' : 'stock_add',...(hasFields(data,initialReceiptFields) ? ['warehouse_in'] : [])];
   if (action === 'assets') return [data.get('id')?.trim() ? 'asset_edit' : 'asset_add'];
+  if (action === 'assetReplenish') return ['asset_add'];
   if (action === 'applyCatalog') return ['stock_add','stock_edit'];
   if (action === 'quick') return [
     ...(hasFields(data,['in']) ? ['warehouse_in'] : []),
@@ -768,11 +773,13 @@ function catalogImportPage(params,user) {
     <form class="catalog-import" method="post" action="${root}applyCatalog">${hidden('importPlan',token)}${table(['Dòng Excel','Mã thuốc','Tên thuốc','Số lượng nhập','Kết quả kiểm tra','Xử lý'],rows,'Tệp không có dữ liệu.')}<div class="row-actions"><button>Xác nhận nhập</button><a href="${root}">Hủy</a></div></form></section>`;
 }
 
-function searchableCatalogFilter(label,name,choices,value) {
+function searchableCatalogFilter(label,name,choices,value,mobile = false) {
+  const options = choices.map(([key,text]) => option(key,text,key === value)).join('');
+  if (mobile) return `<label>${label}<select aria-label="${label}" name="${name}">${options}</select></label>`;
   const selected = choices.find(([key]) => value === key)?.[1] || choices[0][1];
   return `<details class="catalog-filter" data-catalog-filter><summary><span>${label}</span><strong data-filter-value>${esc(selected)}</strong></summary><div class="catalog-filter-menu">
     <label>Tìm ${label.toLowerCase()}<input data-filter-search type="search" placeholder="Gõ để tìm" autocomplete="off"></label>
-    <select name="${name}" size="${Math.min(6,choices.length)}" aria-label="${label}">${choices.map(([key,text]) => option(key,text,key === value)).join('')}</select>
+    <select name="${name}" size="${Math.min(6,choices.length)}" aria-label="${label}">${options}</select>
     <p data-filter-empty hidden>Không có lựa chọn phù hợp.</p></div></details>`;
 }
 
@@ -800,7 +807,7 @@ function medicinePage(params, formState, user) {
     }
     const lots = query('SELECT expiry,SUM(stock) AS stock,SUM(counter_stock) AS counter FROM lot WHERE medicine=? GROUP BY expiry ORDER BY expiry',item.id);
     const available = lots.filter(l => l.counter > 0 && (!l.expiry || l.expiry >= today()));
-    const adjustment = canReceive && !item.archived && lots.length ? `<section id="ton-kho"><h2>Chỉnh tồn kho</h2><p>Nhập số tồn mới trong kho cho hạn dùng đã chọn.</p>${form('adjustStock',hidden('medicine',item.id)+select('Hạn dùng','expiry',lots.map(l => option(l.expiry || 'blank',`${date(l.expiry)} · hiện có ${l.stock}`)).join(''))+`<label>Tồn kho mới<input type="number" name="target" min="0" max="1000000000" step="1" required></label>`+field('Lý do','note'),'Lưu tồn kho')}</section>` : '';
+    const adjustment = user.role === 'admin' && canReceive && !item.archived && lots.length ? `<section id="ton-kho"><h2>Chỉnh tồn kho</h2><p>Nhập số tồn mới trong kho cho hạn dùng đã chọn.</p>${form('adjustStock',hidden('medicine',item.id)+select('Hạn dùng','expiry',lots.map(l => option(l.expiry || 'blank',`${date(l.expiry)} · hiện có ${l.stock}`)).join(''))+`<label>Tồn kho mới<input type="number" name="target" min="0" max="1000000000" step="1" required></label>`+field('Lý do','note'),'Lưu tồn kho')}</section>` : '';
     const movements = user.role === 'admin' ? query('SELECT movement.*,lot.expiry,account.name AS actor_name FROM movement JOIN lot ON lot.id=movement.lot LEFT JOIN account ON account.id=movement.actor WHERE lot.medicine=? ORDER BY movement.id DESC',item.id) : [];
     const receiptDraft = canReceive ? db.prepare('SELECT expiry,price,price_set,note FROM receipt_draft WHERE account=? AND medicine=?').get(user.id,item.id) : null;
     const firstReceipt = movements.findLast(move => !move.purpose && move.delta > 0 && move.location === 'warehouse');
@@ -822,7 +829,7 @@ function medicinePage(params, formState, user) {
     const detailDraft = formState?.kind === 'detail' ? formState.data : undefined;
     const current = (key,value) => detailDraft?.get(key) ?? value;
     const liveGroups = lots.filter(row => row.stock+row.counter > 0);
-    const adminCanSetWarehouse = canReceive && liveGroups.length <= 1;
+    const adminCanSetWarehouse = user.role === 'admin' && canReceive && liveGroups.length <= 1;
     const shownExpiry = item.nextExpiry || (!liveGroups.length ? item.quick_expiry || '' : '');
     const numeric = (label,name,value) => `<label>${label}<input name="${name}" type="number" min="0" max="1000000000" step="1" value="${esc(current(name,value))}"></label>`;
     const readOnly = (label,value) => `<div class="medicine-detail-value"><span>${label}</span><strong>${esc(value)}</strong></div>`;
@@ -849,7 +856,8 @@ function medicinePage(params, formState, user) {
     }),'')}</section>` : '';
     const history = user.role === 'admin' ? `<section><div class="heading"><h2>Lịch sử nhập xuất kho và quầy</h2><a class="button" href="${root}reports?history=1&amp;mode=recent&amp;days=30&amp;q=${encodeURIComponent(item.code)}">Xem đầy đủ</a></div>${table(['Thời điểm','Hạn dùng','Nghiệp vụ','Số lượng','Đơn giá','Người thao tác','Ghi chú'],movements.filter(m => !m.hidden_at).slice(0,8).map(m => [timestamp(m.time),date(m.expiry),movementLabel(m),Math.abs(m.delta),m.purpose ? '—' : priceMissing(m) ? `${money(0)} · Chưa nhập giá` : money(m.price),esc(m.actor_name || '—'),esc(m.note)]),'Chưa có giao dịch.')}</section>` : '';
     const balancesByExpiry = `<section><h2>Tồn theo hạn dùng</h2>${table(['Hạn dùng','Tồn kho','Tồn quầy'],lots.filter(l => l.stock+l.counter>0).map(l => [date(l.expiry || (item.stock_kind === 'equipment' ? noExpiry : ''))+(l.expiry && l.expiry < today() ? ' <span class="expired">Hết hạn</span>' : ''),l.stock,l.counter]),'Chưa có tồn kho.')}</section>`;
-    if (!stockPage && !item.archived) return `${back}${canEditStock ? detail : overview}${balancesByExpiry}${history}`;
+    const directReceipt = canReceive && !canEditStock ? `<section id="nhap-kho"><h2>Nhập kho</h2>${form('receive',hidden('medicine',item.id)+hidden('from_detail','1')+field('Hạn dùng','expiry','date','',false)+field('Số lượng','quantity','number','',false)+priceField('Đơn giá nhập',0,false)+field('Ghi chú','note','text','',false),'Ghi phiếu nhập')}</section>` : '';
+    if (!stockPage && !item.archived) return `${back}${canEditStock ? detail : overview}${directReceipt}${balancesByExpiry}${history}`;
     return `${back}${overview}
       ${item.archived ? `<section><h2>Thuốc đã xóa</h2>${canDeleteStock ? form('restore',hidden('id',item.id),'Khôi phục thuốc') : ''}</section>` : `<div class="cards">${canReceive ? `<section><h2>Nhập kho</h2><a class="button" href="${root}?medicine=${item.id}#nhap-kho">Nhập kho trong chi tiết thuốc</a></section>` : ''}
       <section><h2>Xuất quầy</h2>${canCounterOut && available.length ? form('issueDrug',hidden('medicine',item.id)+field('Số lượng','quantity','number')+priceField('Đơn giá xuất',item.quick_sell)+field('Ghi chú','note','text','',false),'Ghi phiếu xuất') : '<p>Quầy chưa có hàng còn hạn để xuất.</p>'}</section></div>`}
@@ -878,7 +886,7 @@ function medicinePage(params, formState, user) {
       if (filter !== 'soon' && (hasExpired(a) || hasExpired(b))) return (b.latestExpired || '').localeCompare(a.latestExpired || '');
       return soonDate(a).localeCompare(soonDate(b));
     });
-  const pageSize = 25;
+  const pageSize = 12;
   const pages = Math.max(1,Math.ceil(rows.length/pageSize));
   const page = Math.min(pages,Math.max(1,Number.parseInt(params.get('page'),10) || 1));
   const selection = {q:search,group,filter,manager,page};
@@ -889,7 +897,13 @@ function medicinePage(params, formState, user) {
     ${Object.entries(selection).map(([key,value]) => hidden(key,value)).join('')}
     <div class="column-options">${catalogColumns.filter(([key, , required]) => !required && permitsColumn(key)).map(([key,label]) => `<label><input type="checkbox" name="column" value="${key}" ${hiddenColumns.has(key) ? '' : 'checked'}>${label}</label>`).join('')}</div>
     <div class="row-actions"><button>Lưu hiển thị</button><button class="secondary" type="submit" name="reset_columns" value="1">Khôi phục mặc định</button></div></form></details>`;
-  const pageLink = (number,label) => `<a href="${root}?${esc(new URLSearchParams({...selection,page:number}))}">${label}</a>`;
+  const pageLink = (number,label) => `<a href="${root}?${esc(new URLSearchParams({...selection,page:number}))}#danh-muc-thuoc">${label}</a>`;
+  const pagination = pages > 1 ? `<nav class="pagination catalog-pagination" aria-label="Trang danh mục thuốc">
+    ${page > 1 ? pageLink(page-1,'Trang trước') : ''}<span>Trang ${page} / ${pages}</span>${page < pages ? pageLink(page+1,'Trang sau') : ''}
+    <form method="get" action="${root}#danh-muc-thuoc">
+      ${Object.entries(selection).filter(([key]) => key !== 'page').map(([key,value]) => hidden(key,value)).join('')}
+      <input aria-label="Số trang" type="number" name="page" inputmode="numeric" min="1" max="${pages}" value="${page}" required><button>Đến trang</button>
+    </form></nav>` : '';
   const pageRows = rows.slice((page-1)*pageSize,page*pageSize);
   const expiryGroups = new Map();
   if (pageRows.length) {
@@ -927,24 +941,37 @@ function medicinePage(params, formState, user) {
         ? `<input type="checkbox" name="transfer_expiry" form="${formId}" value="${esc(entry.expiry)}" aria-label="Chọn ${esc(label)} để nhập quầy" title="Chọn hạn này để nhập quầy" ${chosenExpiries.has(entry.expiry) ? 'checked' : ''}>` : '';
       return `<div class="catalog-expiry-row"><details name="expiry-${m.id}" data-expiry-stock="${quantity}" ${draft ? 'open' : ''}><summary>${label}${warning}</summary><p>Tồn kho theo hạn: <strong>${quantity}</strong></p>${draft ? `<p class="field-error" role="alert">${esc(draft.message)}</p>` : ''}${editor}</details>${checkbox}</div>`;
     }).join('')}</div>` : '—';
-    const row = [esc(m.code),`<a href="${root}?medicine=${m.id}">${esc(m.name)}</a>`,esc(m.category || 'Chưa phân loại'),esc(m.manager || '—'),user.role === 'admin' && !m.archived ? `<a href="${root}?medicine=${m.id}&amp;stock=1#ton-kho" title="Chỉnh tồn kho theo hạn dùng">${warehouse}</a>` : warehouse,qty('in','Số lượng nhập kho'),counter,qty('counter_in','Số lượng nhập quầy'),qty('out','Số lượng xuất quầy'),expiry,actions];
+    const mobileIssueDraft = draft?.data.get('mobile_issue') === '1';
+    const mobileIssue = canCounterOut && !m.archived && m.stock_kind !== 'equipment' ? mobileQuantityAction('quick','Xuất quầy','out',
+      hidden('id',m.id)+hidden('mobile_issue','1')+Object.entries(selection).map(([key,value]) => hidden(key,value)).join(''),
+      mobileIssueDraft ? draft.data.get('out') : '') : '';
+    const nameCell = `<div class="stock-mobile-heading"><details class="stock-mobile-toggle" ${search || draft || expiryDraft ? 'open' : ''}><summary>${esc(m.code)} · ${esc(m.name)}</summary></details>${mobileIssue}</div><a class="stock-name-link" href="${root}?medicine=${m.id}"><span class="stock-desktop-name">${esc(m.name)}</span><span class="stock-mobile-detail">Xem chi tiết thuốc</span></a>`;
+    const row = [esc(m.code),nameCell,esc(m.category || 'Chưa phân loại'),esc(m.manager || '—'),user.role === 'admin' && !m.archived ? `<a href="${root}?medicine=${m.id}&amp;stock=1#ton-kho" title="Chỉnh tồn kho theo hạn dùng">${warehouse}</a>` : warehouse,qty('in','Số lượng nhập kho'),counter,qty('counter_in','Số lượng nhập quầy'),qty('out','Số lượng xuất quầy'),expiry,actions];
     const shown = visibleColumns.map(column => row[column.index]);
     shown.highlight = alert;
     shown.columns = visibleColumns.map(column => column.key);
     return shown;
   });
+  const catalogFilterForm = mobile => `<form class="filters desktop-search ${mobile ? 'catalog-mobile-filters' : 'catalog-desktop-filters'}" method="get" action="${root}">${field('Tìm theo mã hoặc tên thuốc','q','search',search,false)}
+      ${searchableCatalogFilter('Nhóm thuốc','group',[['','Tất cả nhóm'],['ungrouped','Chưa phân loại'],...groups.map(g => [`group:${g}`,g])],group,mobile)}
+      ${searchableCatalogFilter('Người quản lý','manager',[['','Tất cả'],['none','Chưa gán'],...managers.map(name => [`person:${name}`,name])],manager,mobile)}
+      <label>Tình trạng<select name="filter">${option('','Tất cả đang theo dõi')}${option('out','Hết hàng',filter === 'out')}${option('soon','Sắp hết hạn (dưới 3 tháng)',filter === 'soon')}${option('expired','Có tồn hết hạn',filter === 'expired')}${option('archived','Đã xóa',filter === 'archived')}</select></label><button>Lọc</button><a href="${root}">Xóa bộ lọc</a></form>`;
   return `<div class="heading"><h1>Kho thuốc</h1>${canAdd ? `<a class="button icon-action" href="${root}?add=1">${icon('add')}<span>Thêm thuốc</span></a>` : ''}</div>
     ${canAdd && params.has('add') ? `<section id="new-medicine"><p><a class="back" href="${root}">Quay lại danh mục thuốc</a></p><h2>Thêm thuốc</h2>${params.has('medicineAdded') ? '<p class="notice success" role="status">Đã lưu thuốc. Bạn có thể thêm thuốc tiếp theo.</p>' : ''}${newMedicineForm(groups,formState,canReceive)}</section>` : ''}
-    <section>${mobileSearch(root,'Tìm theo mã hoặc tên thuốc',search)}<form class="filters desktop-search" method="get" action="${root}">${field('Tìm theo mã hoặc tên thuốc','q','search',search,false)}
-      ${searchableCatalogFilter('Nhóm thuốc','group',[['','Tất cả nhóm'],['ungrouped','Chưa phân loại'],...groups.map(g => [`group:${g}`,g])],group)}
-      ${searchableCatalogFilter('Người quản lý','manager',[['','Tất cả'],['none','Chưa gán'],...managers.map(name => [`person:${name}`,name])],manager)}
-      <label>Tình trạng<select name="filter">${option('','Tất cả đang theo dõi')}${option('out','Hết hàng',filter === 'out')}${option('soon','Sắp hết hạn (dưới 3 tháng)',filter === 'soon')}${option('expired','Có tồn hết hạn',filter === 'expired')}${option('archived','Đã xóa',filter === 'archived')}</select></label><button>Lọc</button><a href="${root}">Xóa bộ lọc</a></form></section>
-    <section><div class="heading catalog-heading"><h2>Danh mục thuốc <span class="muted">${rows.length} / ${catalog.length} mặt hàng</span></h2><div class="report-downloads"><a class="button catalog-excel-action" href="${root}?catalog=xlsx">Xuất Excel</a>${canImport ? `<details class="column-settings catalog-excel-action" ${params.has('excel') ? 'open' : ''}><summary>Nhập Excel</summary><form method="post" enctype="multipart/form-data" action="${root}importCatalog"><label>Tệp danh mục (.xlsx)<input name="workbook" type="file" accept=".xlsx" required></label><p><a href="${root}?catalog=template">Tải tệp mẫu Excel</a></p><button>Xem trước danh mục</button></form></details>` : ''}${columnSettings}</div></div><p class="muted">${canReceive ? 'Nhập kho cộng vào kho. Nhập quầy chuyển hàng từ kho ra quầy. ' : ''}Xuất quầy trừ từ quầy.</p>
+    <section>${mobileSearch(root,'Tìm theo mã hoặc tên thuốc',search,group || manager || filter)}${catalogFilterForm(true)}${catalogFilterForm(false)}</section>
+    <section id="danh-muc-thuoc"><div class="heading catalog-heading"><h2>Danh mục thuốc <span class="muted">${rows.length} / ${catalog.length} mặt hàng</span></h2><div class="report-downloads"><a class="button catalog-excel-action" href="${root}?catalog=xlsx">Xuất Excel</a>${canImport ? `<details class="column-settings catalog-excel-action" ${params.has('excel') ? 'open' : ''}><summary>Nhập Excel</summary><form method="post" enctype="multipart/form-data" action="${root}importCatalog"><label>Tệp danh mục (.xlsx)<input name="workbook" type="file" accept=".xlsx" required></label><p><a href="${root}?catalog=template">Tải tệp mẫu Excel</a></p><button>Xem trước danh mục</button></form></details>` : ''}${columnSettings}</div></div><p class="muted">${canReceive ? 'Nhập kho cộng vào kho. Nhập quầy chuyển hàng từ kho ra quầy. ' : ''}Xuất quầy trừ từ quầy.</p>
     ${table(visibleColumns.map(column => column.label),visibleRows,'Không tìm thấy thuốc phù hợp.','inventory-table')}
-    ${pages > 1 ? `<div class="pagination">${page > 1 ? pageLink(page-1,'Trang trước') : ''}<span>Trang ${page} / ${pages}</span>${page < pages ? pageLink(page+1,'Trang sau') : ''}</div>` : ''}</section>`;
+    ${pagination}</section>`;
 }
 
 const assetDraftLabels = {create:'Thêm',update:'Sửa',remove:'Xóa'};
+if (!db.prepare('PRAGMA table_info(handover)').all().some(column => column.name === 'quantity_snapshot')) {
+  db.exec('ALTER TABLE handover ADD COLUMN quantity_snapshot INTEGER');
+}
+db.exec(`CREATE TRIGGER IF NOT EXISTS handover_quantity_snapshot AFTER INSERT ON handover
+  WHEN NEW.quantity_snapshot IS NULL BEGIN
+    UPDATE handover SET quantity_snapshot=(SELECT quantity FROM asset WHERE id=NEW.asset) WHERE id=NEW.id;
+  END;`);
 const canReviewAsset = (change,user) => hasPermission({id:change.reviewer,role:change.reviewer_role},'asset_review') ? change.reviewer === user.id : user.role === 'admin';
 const managerAccounts = () => query("SELECT id,name,username FROM account WHERE role IN ('admin','manager') ORDER BY name,username");
 const currentHolder = id => db.prepare('SELECT id,recipient,recipient_user FROM handover WHERE asset=? AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1').get(id);
@@ -955,19 +982,20 @@ function canSeeAsset(id,user) {
 function assetHistoryPage(params) {
   const page = Math.min(1e6,Math.max(1,Number.parseInt(params.get('page'),10) || 1));
   const rows = query(`SELECT * FROM (
-    SELECT h.id,'Bàn giao' AS kind, COALESCE(a.catalog_code,a.code) AS code,a.name, requester.name AS requester,h.recipient,h.requested,
+    SELECT h.id,'Bàn giao' AS kind, COALESCE(a.catalog_code,a.code) AS code,a.name,h.quantity_snapshot AS quantity, requester.name AS requester,h.recipient,h.requested,
       approver.name AS reviewer,h.approved_at AS reviewed,h.confirmer,h.confirmed,h.cancelled AS closed,
       CASE WHEN h.cancelled IS NOT NULL THEN 'Đã hủy' WHEN h.confirmed IS NOT NULL AND h.recipient='' THEN 'Đã bỏ người giữ' WHEN h.confirmed IS NOT NULL THEN 'Đã nhận' WHEN h.self_service=1 OR h.approved_by IS NOT NULL THEN 'Chờ nhận' ELSE 'Cần bàn giao trực tiếp' END AS status
     FROM handover h JOIN asset a ON a.id=h.asset LEFT JOIN account requester ON requester.id=h.requested_by LEFT JOIN account approver ON approver.id=h.approved_by
     UNION ALL
-    SELECT c.id, CASE c.action WHEN 'create' THEN 'Thêm' WHEN 'update' THEN 'Sửa' ELSE 'Xóa' END,
-      COALESCE(json_extract(c.draft,'$.code'),a.catalog_code,a.code), COALESCE(json_extract(c.draft,'$.name'),a.name), requester.name,'',c.requested,
+    SELECT c.id, CASE WHEN json_type(c.draft,'$.additional') IS NOT NULL THEN 'Cấp thêm' WHEN c.action='create' THEN 'Thêm' WHEN c.action='update' THEN 'Sửa' ELSE 'Xóa' END,
+      COALESCE(json_extract(c.draft,'$.code'),a.catalog_code,a.code), COALESCE(json_extract(c.draft,'$.name'),a.name),
+      COALESCE(json_extract(c.draft,'$.additional'),json_extract(c.draft,'$.quantity')), requester.name,'',c.requested,
       reviewer.name,c.decided,NULL,NULL,NULL,CASE c.decision WHEN 'approve' THEN 'Đã xác nhận' WHEN 'reject' THEN 'Đã từ chối' ELSE 'Chờ xác nhận' END
     FROM asset_change c LEFT JOIN asset a ON a.id=c.asset LEFT JOIN account requester ON requester.id=c.requester LEFT JOIN account reviewer ON reviewer.id=c.decided_by
     ) ORDER BY requested DESC,id DESC,kind LIMIT 51 OFFSET ?`,(page-1)*50);
   const time = value => value ? timestamp(value) : '—';
   const action = (label,number) => `<a href="${root}assets?history=1&amp;page=${number}">${label}</a>`;
-  return `<p><a class="back" href="${root}assets">Quay lại danh sách tài sản</a></p><h1>Lịch sử tài sản</h1><section>${table(['Tài sản','Nghiệp vụ','Người gửi','Người nhận','Ngày giờ yêu cầu','Người duyệt','Ngày giờ duyệt','Người xác nhận nhận','Ngày giờ xác nhận nhận','Ngày giờ hủy','Trạng thái'],rows.slice(0,50).map(row => [`${esc(row.code || '—')} · ${esc(row.name || '—')}`,row.kind,esc(row.requester || '—'),esc(row.recipient || '—'),time(row.requested),esc(row.reviewer || '—'),time(row.reviewed),esc(row.confirmer || '—'),time(row.confirmed),time(row.closed),row.status]),'Chưa có lịch sử.')}
+  return `<p><a class="back" href="${root}assets">Quay lại danh sách tài sản</a></p><h1>Lịch sử tài sản</h1><section>${table(['Tài sản','Nghiệp vụ','Số lượng','Người gửi','Người nhận','Ngày giờ yêu cầu','Người duyệt','Ngày giờ duyệt','Người xác nhận nhận','Ngày giờ xác nhận nhận','Ngày giờ hủy','Trạng thái'],rows.slice(0,50).map(row => [`${esc(row.code || '—')} · ${esc(row.name || '—')}`,row.kind,row.quantity ?? '—',esc(row.requester || '—'),esc(row.recipient || '—'),time(row.requested),esc(row.reviewer || '—'),time(row.reviewed),esc(row.confirmer || '—'),time(row.confirmed),time(row.closed),row.status]),'Chưa có lịch sử.')}
     <div class="pagination">${page > 1 ? action('Trang trước',page-1) : ''}${rows.length > 50 ? action('Trang sau',page+1) : ''}</div></section>`;
 }
 const assetFilterKeys = ['q','manager','status','holder'];
@@ -1034,6 +1062,7 @@ function assetsPage(params,user,formState) {
     const waiting = pendingByAsset.get(item.id);
     const editing = params.get('row') === String(item.id);
     const removing = editing && params.has('remove');
+    const replenishing = params.get('replenish') === String(item.id);
     const id = `asset-row-${item.id}`;
     const submitted = draft?.get('id') === String(item.id) ? draft : undefined;
     const value = (name,fallback) => submitted?.get(name) ?? fallback;
@@ -1042,13 +1071,24 @@ function assetsPage(params,user,formState) {
     const canManageRow = manages(user) || item.holder_id === user.id;
     const canEdit = canManageRow && hasPermission(user,'asset_edit');
     const canRemove = canManageRow && hasPermission(user,'asset_delete');
+    const canReplenish = canManageRow && hasPermission(user,'asset_add') && item.stock_item != null &&
+      item.linked_code === item.matching_code && item.status !== 'Đã thanh lý';
     const editable = canEdit && !waiting && !removing;
     const filterFields = Object.entries(filters).map(([key,v]) => hidden(`filter_${key}`,v)).join('');
+    const canShowReplenish = canReplenish && !waiting && !removing;
+    const replenishFields = hidden('id',item.id)+filterFields;
+    const replenishQuantity = submitted?.get('additional') || '';
+    const replenishAction = canShowReplenish ? `<details class="asset-replenish" ${replenishing ? 'open' : ''}><summary class="button">Cấp thêm</summary>${form('assetReplenish',replenishFields+field('Số lượng cấp thêm','additional','number',replenishQuantity),'Gửi yêu cầu')}</details>` : '';
     const holder = item.pending_id ? `${esc(item.holder || '—')}<br>${manages(user) || item.pending_user === user.id ? `<a href="${root}assets?edit=${item.id}">${item.pending_ready ? 'Chờ nhận' : 'Phiếu đang chờ'} · ${esc(item.pending_recipient)}</a>` : 'Đang bàn giao'}` :
       editable ? selector('Người đang giữ','holder_id',holderOptions(value('holder_id',item.holder_id ?? (item.holder ? 'keep' : 'none')),item.holder_id == null ? item.holder : '')) : esc(item.holder || '—');
     const action = waiting ? 'Chờ xác nhận' : removing && canRemove ? `<form method="post" action="${root}assetRemove">${hidden('id',item.id)}${filterFields}${item.stock_item ? '<p>Việc xóa chỉ gỡ tài sản khỏi danh sách. Số lượng đã cấp vẫn được ghi trong kho.</p>' : ''}<button>Gửi yêu cầu xóa</button> <a href="${links({})}">Hủy</a></form>` :
-      `<div class="row-actions">${canEdit ? `<form id="${id}" method="post" action="${root}assets">${hidden('id',item.id)}${filterFields}${editing ? '' : hidden('code',item.display_code)+hidden('name',item.name)}<button>Lưu</button></form><a href="${links({row:item.id})}">Sửa</a>` : `<a href="${root}assets?edit=${item.id}">Chi tiết</a>`}${canRemove ? `<a class="danger" href="${links({row:item.id,remove:1})}">Xóa</a>` : ''}</div>`;
-    return [editable && editing ? inputs('Mã tài sản','code',item.display_code) : esc(item.display_code),editable && editing ? inputs('Tên tài sản','name',item.name) : `<a href="${root}assets?edit=${item.id}">${esc(item.name)}</a>`,
+      `<div class="row-actions asset-row-actions">${canEdit ? `<form id="${id}" method="post" action="${root}assets">${hidden('id',item.id)}${filterFields}${editing ? '' : hidden('code',item.display_code)+hidden('name',item.name)}<button>Lưu</button></form>` : ''}
+      ${replenishAction}
+      ${canEdit ? `<a href="${links({row:item.id})}">Sửa</a>` : `<a href="${root}assets?edit=${item.id}">Chi tiết</a>`}${canRemove ? `<a class="danger" href="${links({row:item.id,remove:1})}">Xóa</a>` : ''}</div>`;
+    const codeValue = editable && editing ? inputs('Mã tài sản','code',item.display_code) : esc(item.display_code);
+    const mobileReplenish = canShowReplenish ? mobileQuantityAction('assetReplenish','Cấp thêm','additional',replenishFields,replenishQuantity) : '';
+    const codeCell = `<div class="asset-mobile-heading"><details class="asset-mobile-toggle" ${editing ? 'open' : ''}><summary>Mã ${esc(item.display_code)}</summary></details>${mobileReplenish}</div><span class="asset-code-value">${codeValue}</span>`;
+    return [codeCell,editable && editing ? inputs('Tên tài sản','name',item.name) : `<a href="${root}assets?edit=${item.id}">${esc(item.name)}</a>`,
       editable ? inputs('Số lượng','quantity',item.quantity,'number') : item.quantity,
       editable ? selector('Người quản lý','manager_id',(!item.manager_id ? option('legacy',item.keeper || 'Chưa gán',value('manager_id','legacy') === 'legacy') : !accounts.some(account => account.id === item.manager_id) ? option(item.manager_id,item.keeper,String(value('manager_id',item.manager_id)) === String(item.manager_id)) : '')+accountOptions(value('manager_id',item.manager_id))) : esc(item.keeper || '—'),
       holder,editable ? selector('Tình trạng','status',statuses.map(s => option(s,s,s === value('status',item.status))).join('')) : esc(item.status),action];
@@ -1058,7 +1098,7 @@ function assetsPage(params,user,formState) {
     const input = (label,name,type = 'text',required = true,attributes = '') => `<input form="${id}" aria-label="${label}" name="${name}" type="${type}" placeholder="${label}" value="${esc(draft?.get(name) || '')}" ${type === 'number' ? 'min="1" max="1000000000" step="1"' : 'maxlength="250"'} ${required ? 'required' : ''} ${attributes}>`;
     const dropdown = (label,name,options,required = true) => `<select form="${id}" aria-label="${label}" name="${name}" ${required ? 'required' : ''}>${options}</select>`;
     const filterFields = Object.entries(filters).map(([key,value]) => hidden(`filter_${key}`,value)).join('');
-    const statusOptions = option('','Chọn tình trạng')+statuses.map(s => option(s,s,s === draft?.get('status'))).join('');
+    const statusOptions = statuses.map(s => option(s,s,s === (draft?.get('status') || 'Đang sử dụng'))).join('');
     const stockCodes = manages(user) ? query('SELECT code,name FROM medicine WHERE archived IS NULL ORDER BY code') : [];
     const codeList = stockCodes.length ? `<datalist id="asset-stock-codes">${stockCodes.map(item => `<option value="${esc(item.code)}" data-name="${esc(item.name)}">${esc(item.name)}</option>`).join('')}</datalist>` : '';
     const lookup = manages(user) ? 'list="asset-stock-codes"' : `data-lookup-url="${root}asset-stock-name"`;
@@ -1073,7 +1113,7 @@ function assetsPage(params,user,formState) {
     const previous = change.asset ? `${change.original_code} · ${change.original_name} · SL ${change.original_quantity} · Quản lý: ${change.original_keeper || 'Chưa gán'} · Giữ: ${change.original_holder || 'Chưa bàn giao'} · ${change.original_status}` : '—';
     const holder = proposed.holder ? proposed.holder.name || 'Chưa bàn giao' : change.original_holder || 'Chưa bàn giao';
     const next = change.action === 'remove' ? 'Xóa khỏi danh sách' : `${proposed.code} · ${proposed.name} · SL ${proposed.quantity} · Quản lý: ${proposed.keeper || 'Chưa gán'} · Giữ: ${holder} · ${proposed.status}`;
-    const label = change.action === 'create' && proposed.stockItem != null ? 'Cấp từ kho' : assetDraftLabels[change.action];
+    const label = proposed.additional ? `Cấp thêm ${proposed.additional}` : change.action === 'create' && proposed.stockItem != null ? 'Cấp từ kho' : assetDraftLabels[change.action];
     return [label,esc(next),esc(change.requester_name),esc(isManagerRole(change.reviewer_role) ? change.reviewer_name : 'Quản trị'),change.asset ? `Chờ xác nhận<br><small>Hiện tại: ${esc(previous)}</small>` : 'Chờ xác nhận',buttons];
   });
   const handovers = query(`SELECT handover.*,COALESCE(asset.catalog_code,asset.code) AS code,asset.name,asset.quantity,requester.name AS requester_name
@@ -1089,7 +1129,7 @@ function assetsPage(params,user,formState) {
       return [row.self_service ? 'Yêu cầu nhận' : 'Bàn giao',`${esc(row.code)} · ${esc(row.name)} · SL ${row.quantity}`,esc(row.requester_name || '—'),esc(row.recipient),ready ? 'Chờ người nhận xác nhận' : 'Cần bàn giao lại',actions.length ? `<div class="row-actions">${actions.join('')}</div>` : '—'];
     });
   return `<div class="heading"><h1>Tài sản</h1><div class="row-actions">${user.role === 'admin' ? `<a class="button" href="${root}assets?history=1">Lịch sử tài sản</a>` : ''}${!adding && hasPermission(user,'asset_add') ? `<a class="button icon-action" href="${links({edit:'add'})}#asset-add-form">${icon('add')}<span>Thêm tài sản</span></a>` : ''}</div></div>
-  <section><h2>Danh sách tài sản</h2>${mobileSearch(root+'assets','Tìm theo mã hoặc tên',filters.q)}<form class="filters asset-filters desktop-search" method="get" action="${root}assets">${field('Tìm theo mã hoặc tên','q','search',filters.q,false)}${dropdown('manager','Người quản lý',unique(assets.map(a => a.keeper || '')))}${dropdown('status','Tình trạng',statuses)}${dropdown('holder','Người đang giữ',unique(assets.map(a => a.holder || '')),'Chưa bàn giao')}<button>Lọc</button><a href="${root}assets">Xóa bộ lọc</a></form>
+  <section><h2>Danh sách tài sản</h2>${mobileSearch(root+'assets','Tìm theo mã hoặc tên',filters.q,filters.manager || filters.status || filters.holder)}<form class="filters asset-filters desktop-search" method="get" action="${root}assets">${field('Tìm theo mã hoặc tên','q','search',filters.q,false)}${dropdown('manager','Người quản lý',unique(assets.map(a => a.keeper || '')))}${dropdown('status','Tình trạng',statuses)}${dropdown('holder','Người đang giữ',unique(assets.map(a => a.holder || '')),'Chưa bàn giao')}<button>Lọc</button><a href="${root}assets">Xóa bộ lọc</a></form>
   ${table(['Mã','Tên tài sản','Số lượng','Người quản lý','Người đang giữ','Tình trạng','Thao tác'],rows,'Không có tài sản phù hợp.','assets-table')}</section>
   <section id="yeu-cau-tai-san"><h2>Yêu cầu tài sản</h2>${table(['Loại yêu cầu','Tài sản / đề xuất','Người gửi','Người xử lý','Trạng thái','Thao tác'],[...reviews,...handovers],'Chưa có yêu cầu chờ xử lý.')}</section>`;
 }
@@ -1229,8 +1269,7 @@ function save(action, data, user, token) {
     const item = db.prepare('SELECT * FROM medicine WHERE id=? AND archived IS NULL').get(id);
     if (!item) throw Error('Không tìm thấy thuốc đang theo dõi.');
     const receiptFields = initialReceiptFields.map(key => `receipt_${key}`);
-    const adminFields = ['detail_warehouse','detail_counter','detail_buy','detail_note',...receiptFields];
-    if (user.role !== 'admin' && adminFields.some(key => data.has(key))) throw Error('Chỉ Quản trị được nhập kho và sửa số liệu nhập.');
+    if (user.role !== 'admin' && data.has('detail_warehouse')) throw Error('Chỉ Quản trị được chỉnh trực tiếp tồn kho.');
     const number = (key,label) => {
       const raw = input(key,false);
       const value = Number(raw);
@@ -1270,7 +1309,7 @@ function save(action, data, user, token) {
     if (warehouseChanged && counterChanged && counterTarget > counter) adjust(warehouseTarget+counterTarget-counter);
     if (counterChanged) setCounterStock(id,counterTarget,counter,user.id);
     if (warehouseChanged) adjust(warehouseTarget);
-    if (user.role === 'admin' && data.has('detail_buy')) {
+    if (hasPermission(user,'warehouse_in') && data.has('detail_buy')) {
       const buy = number('detail_buy','Đơn giá nhập');
       const note = input('detail_note',false);
       const receipt = db.prepare(`SELECT movement.id,movement.price,movement.note FROM movement JOIN lot ON lot.id=movement.lot
@@ -1338,8 +1377,9 @@ function save(action, data, user, token) {
     const selected = new Set(data.getAll('column'));
     const previous = new Set(JSON.parse(user.hidden_catalog_columns));
     const reset = data.has('reset_columns');
-    const hiddenColumns = catalogColumns.filter(([key, , required,adminOnly]) => !required &&
-      (adminOnly && user.role !== 'admin' ? previous.has(key) : !reset && !selected.has(key))).map(([key]) => key);
+    const columnRights = {receive:'warehouse_in',transfer:'counter_in',issue:'counter_out'};
+    const hiddenColumns = catalogColumns.filter(([key, , required]) => !required &&
+      (columnRights[key] && !hasPermission(user,columnRights[key]) ? previous.has(key) : !reset && !selected.has(key))).map(([key]) => key);
     db.prepare('UPDATE account SET hidden_catalog_columns=? WHERE id=?').run(JSON.stringify(hiddenColumns),user.id);
     return `?${readStockFilters(data)}`;
   }
@@ -1515,16 +1555,27 @@ function save(action, data, user, token) {
     }
     return 'users?saved=1';
   }
-  if (action === 'assets' || action === 'assetRemove') {
-    const id = input('id',action === 'assetRemove');
+  if (['assets','assetRemove','assetReplenish'].includes(action)) {
+    const id = input('id',action !== 'assets');
     const existing = id ? db.prepare('SELECT *,COALESCE(catalog_code,code) AS display_code FROM asset WHERE id=? AND archived IS NULL').get(id) : null;
     if (id && !existing) throw Error('Không tìm thấy tài sản.');
-    if (existing && !manages(user) && currentHolder(id)?.recipient_user !== user.id) throw Error('Chỉ có thể đề xuất sửa hoặc xóa tài sản bạn đang giữ.');
+    if (existing && !manages(user) && currentHolder(id)?.recipient_user !== user.id) throw Error('Chỉ có thể gửi yêu cầu cho tài sản bạn đang giữ.');
     if (existing && db.prepare('SELECT 1 FROM asset_change WHERE asset=? AND decision IS NULL').get(id)) throw Error('Tài sản đang có yêu cầu chờ xác nhận.');
     const kind = action === 'assetRemove' ? 'remove' : existing ? 'update' : 'create';
     const proposed = {};
-    if (kind !== 'remove') {
-      const status = input('status');
+    if (action === 'assetReplenish') {
+      const additional = Number(input('additional'));
+      const stock = matchingStock(existing.display_code);
+      if (stock?.id !== existing.stock_item || existing.status === 'Đã thanh lý') throw Error('Chỉ cấp thêm cho tài sản còn theo dõi và đã liên kết với kho.');
+      if (!Number.isInteger(additional) || additional < 1 || existing.quantity + additional > 1e9) throw Error('Nhập số lượng cấp thêm hợp lệ.');
+      const available = availableLots(stock.id).reduce((sum,lot) => sum+lot.stock,0);
+      if (available < additional) throw Error(`Kho mã ${stock.code} chỉ còn ${available}, cần ${additional} để cấp thêm.`);
+      Object.assign(proposed,{code:existing.display_code,name:existing.name,quantity:existing.quantity+additional,
+        additional,manager:existing.manager_id,keeper:existing.keeper,status:existing.status,note:existing.note,stockItem:stock.id});
+    } else if (kind === 'remove') {
+      proposed.quantity = existing.quantity;
+    } else {
+      const status = input('status',Boolean(existing)) || 'Đang sử dụng';
       if (!statuses.includes(status)) throw Error('Tình trạng tài sản không hợp lệ.');
       const quantity = Number(input('quantity'));
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1e9) throw Error('Số lượng phải là số nguyên từ 1 đến 1 tỷ.');
@@ -1578,6 +1629,14 @@ function save(action, data, user, token) {
     if (decision === 'approve') {
       const draft = JSON.parse(change.draft);
       let assetId = change.asset;
+      if (draft.additional) {
+        const current = db.prepare(`SELECT quantity,stock_item,status,
+          (SELECT COALESCE(SUM(quantity),0) FROM asset_stock WHERE asset=asset.id) AS assigned
+          FROM asset WHERE id=? AND archived IS NULL`).get(assetId);
+        if (!current || current.assigned !== current.quantity || current.quantity !== draft.quantity-draft.additional || current.stock_item !== draft.stockItem || current.status === 'Đã thanh lý') {
+          throw Error('Số lượng hoặc liên kết kho đã thay đổi. Hãy từ chối và gửi lại yêu cầu cấp thêm.');
+        }
+      }
       if (change.action !== 'remove') {
         if (draft.manager != null && !isManagerRole(db.prepare('SELECT role FROM account WHERE id=?').get(draft.manager)?.role)) {
           throw Error('Tài khoản quản lý đã đổi quyền. Hãy từ chối yêu cầu này và gửi lại với người quản lý mới.');
@@ -1701,7 +1760,9 @@ function save(action, data, user, token) {
   return `?medicine=${lot.medicine}${action === 'receive' && data.get('from_detail') === '1' ? '&saved=1#nhap-kho' : '&stock=1&saved=1'}`;
 }
 
-const mobileSearch = (action,label,value) => `<form class="mobile-search" method="get" action="${action}">${field(label,'q','search',value,false)}<button>Tìm</button></form><details class="mobile-search-options"><summary><span class="show-filters">Hiện bộ lọc</span><span class="hide-filters">Ẩn bộ lọc</span></summary></details>`;
+const mobileSearch = (action,label,value,expanded) => `<form class="mobile-search" method="get" action="${action}">${field(label,'q','search',value,false)}<button>Tìm</button></form><details class="mobile-search-options" ${expanded ? 'open' : ''}><summary><span class="show-filters">Hiện bộ lọc</span><span class="hide-filters">Ẩn bộ lọc</span></summary></details>`;
+const mobileQuantityAction = (action,label,name,fields,value) =>
+  `<form class="mobile-quantity-action" method="post" action="${root}${action}">${fields}<input type="number" inputmode="numeric" min="1" max="1000000000" step="1" name="${name}" aria-label="Số lượng ${label.toLowerCase()}" placeholder="SL" required value="${esc(value)}"><button>${label}</button></form>`;
 
 function notificationsFor(user) {
   const counts = [];
@@ -1741,22 +1802,22 @@ function notificationsPage(user) {
 function render(res, view, url, user, message, status = 200, formState) {
   const content = view === 'notifications' ? notificationsPage(user) : view === 'login' ? loginPage(url.searchParams) : view === 'assets' ? assetsPage(url.searchParams,user,formState) : view === 'users' ? accountsPage(user) : view === 'profile' ? profilePage(user,formState) : view === 'reports' ? (url.searchParams.has('history') ? stockHistoryPage(url.searchParams) : reportPage(url.searchParams,user)) : medicinePage(url.searchParams,formState,user);
   const navLink = (path,page,symbol,label) => `<a href="${root}${path}" ${view === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${label}</span></a>`;
-  const nav = user ? `<nav aria-label="Phân hệ">${manages(user) ? navLink('','medicine','stock','Kho thuốc')+navLink('reports','reports','report','Báo cáo') : ''}${navLink('assets','assets','asset','Tài sản')}${user.role === 'admin' ? navLink('users','users','users','Tài khoản') : ''}</nav>
+  const nav = user ? `<nav aria-label="Phân hệ">${canAccessStock(user) ? navLink('','medicine','stock','Kho thuốc') : ''}${manages(user) ? navLink('reports','reports','report','Báo cáo') : ''}${navLink('assets','assets','asset','Tài sản')}${user.role === 'admin' ? navLink('users','users','users','Tài khoản') : ''}</nav>
     <form class="account-bar" method="post" action="${root}logout"><a href="${root}profile" ${view === 'profile' ? 'aria-current="page"' : ''} title="Cập nhật thông tin cá nhân"><span>${esc(user.name)} · ${roles[user.role]}</span></a><a class="notification-bell" href="${root}notifications" aria-label="Thông báo" data-notifications="${root}notification-status">${icon('bell')}<span class="notification-badge" hidden></span></a><button class="icon-action">${icon('logout')}<span>Đăng xuất</span></button></form>` : '';
   const assetLookup = view === 'assets' && user && url.searchParams.get('edit') === 'add';
-  const catalogFilters = view === 'medicine' && manages(user);
+  const catalogFilters = view === 'medicine' && canAccessStock(user);
   res.writeHead(status, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'${user ? "; script-src 'self'" : ''}${user ? "; connect-src 'self'" : ''}`});
-  res.end(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quản lý kho | Y Cao Hoa Hồng</title><link rel="stylesheet" href="${root}style.css?v=9">${assetLookup ? `<script defer src="${root}asset-lookup.js"></script>` : ''}${catalogFilters ? `<script defer src="${root}catalog-filters.js?v=2"></script>` : ''}${user ? `<script defer src="${root}notifications.js"></script>` : ''}</head><body><header><div class="shell bar"><a class="brand" href="${root}">${icon('brand')}<span>Y Cao Hoa Hồng</span></a>${nav}</div></header><main class="shell">${message ? `<p class="notice ${status < 400 ? 'success' : 'error'}" role="status">${esc(message)}</p>` : ''}${content}</main></body></html>`);
+  res.end(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quản lý kho | Y Cao Hoa Hồng</title><link rel="stylesheet" href="${root}style.css?v=19">${assetLookup ? `<script defer src="${root}asset-lookup.js"></script>` : ''}${catalogFilters ? `<script defer src="${root}catalog-filters.js?v=2"></script>` : ''}${user ? `<script defer src="${root}notifications.js"></script>` : ''}</head><body><header><div class="shell bar"><a class="brand" href="${root}">${icon('brand')}<span>Y Cao Hoa Hồng</span></a>${nav}</div></header><main class="shell">${message ? `<p class="notice ${status < 400 ? 'success' : 'error'}" role="status">${esc(message)}</p>` : ''}${content}</main></body></html>`);
 }
 
-const assetActions = ['assets','assetRemove','assetReview','request','handover','confirm','cancel'];
+const assetActions = ['assets','assetRemove','assetReplenish','assetReview','request','handover','confirm','cancel'];
 const adminActions = ['users','role','resetPassword','permissions'];
-const stockAdminActions = ['adjustStock','receive','completeReceipt','manageHistory'];
+const stockAdminActions = ['adjustStock','completeReceipt','manageHistory'];
 const profileActions = ['profile','password'];
-const managerActions = ['medicine','saveMedicineDetail','issue','issueDrug','quick','archive','restore','handover','catalogColumns','importCatalog','applyCatalog','editExpiry'];
+const stockActions = ['medicine','saveMedicineDetail','receive','issue','issueDrug','quick','archive','restore','catalogColumns','importCatalog','applyCatalog','editExpiry'];
 const authActions = ['setup','login','logout','forgotPassword'];
-const allowedActions = new Set([...assetActions,...adminActions,...stockAdminActions,...profileActions,...managerActions,...authActions]);
-const destinationFor = user => manages(user) ? root : `${root}assets`;
+const allowedActions = new Set([...assetActions,...adminActions,...stockAdminActions,...profileActions,...stockActions,...authActions]);
+const destinationFor = user => canAccessStock(user) ? root : `${root}assets`;
 const redirect = (res, location, extra = {}) => res.writeHead(303,{Location:location,...extra}).end();
 
 function authenticate(action,data,req,res) {
@@ -1825,7 +1886,7 @@ const server = http.createServer(async (req,res) => {
       return render(res,view,url,user,'Nếu tên đăng nhập hợp lệ, yêu cầu đã được gửi đến quản trị viên.');
     }
     if (!user && view !== 'login') return redirect(res,`${root}login`);
-    if (view === 'medicine' && !manages(user)) return redirect(res,`${root}assets`);
+    if (view === 'medicine' && !canAccessStock(user)) return redirect(res,`${root}assets`);
     if (view === 'assets' && url.searchParams.has('history') && user.role !== 'admin') { res.writeHead(403).end('Không có quyền truy cập'); return; }
     if ((view === 'users' && user.role !== 'admin') || (view === 'reports' && !manages(user))) { res.writeHead(403).end('Không có quyền truy cập'); return; }
     if (view === 'reports') {
@@ -1888,14 +1949,17 @@ const server = http.createServer(async (req,res) => {
     if (authActions.includes(action)) return authenticate(action,data,req,res);
     const actor = sessionUser(req);
     if (!actor) return redirect(res,`${root}login`);
-    const inbound = (action === 'quick' && (hasFields(data,['in','counter_in','counter']) || data.has('transfer_expiry'))) || (action === 'medicine' && hasFields(data,initialReceiptFields));
-    if (((adminActions.includes(action) || stockAdminActions.includes(action) || inbound) && actor.role !== 'admin') || (managerActions.includes(action) && !manages(actor))) { res.writeHead(403).end('Không có quyền thực hiện thao tác này.'); return; }
+    if (((adminActions.includes(action) || stockAdminActions.includes(action)) && actor.role !== 'admin') || (stockActions.includes(action) && !canAccessStock(actor))) { res.writeHead(403).end('Không có quyền thực hiện thao tác này.'); return; }
     if (requiredPermissions(action,data).some(key => !hasPermission(actor,key))) { res.writeHead(403).end('Tài khoản không có quyền thực hiện thao tác này.'); return; }
-    if (action === 'assets' || action === 'assetRemove') {
+    if (action === 'assets' || action === 'assetRemove' || action === 'assetReplenish') {
       url.search = new URLSearchParams(assetFilters(data,'filter_')).toString();
       if (data.get('id')) url.searchParams.set('row',data.get('id'));
       else url.searchParams.set('edit','add');
       if (action === 'assetRemove') url.searchParams.set('remove','1');
+      if (action === 'assetReplenish') {
+        url.searchParams.delete('row');
+        url.searchParams.set('replenish',data.get('id') || '');
+      }
     } else if (assets && data.get('id') && data.get('return_assets') !== '1') url.searchParams.set('edit',data.get('id'));
     if (action === 'medicine') {
       url.searchParams.set('edit','1');
@@ -1942,7 +2006,7 @@ const server = http.createServer(async (req,res) => {
       return;
     }
     const errorView = action === 'confirm' && data?.get('return_profile') === '1' ? 'profile' : view;
-    render(res,errorView,url,user,message,400,['assets','profile','receive'].includes(action) && data ? {data} : undefined);
+    render(res,errorView,url,user,message,400,['assets','assetReplenish','profile','receive'].includes(action) && data ? {data} : undefined);
   }
 });
 

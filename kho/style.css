@@ -53,6 +53,11 @@ tbody tr:hover:not(.expiry-alert){background:#eff7f7}
 .error,.expired{background:#ffebe6;color:#882c1e}
 .expired{padding:2px 5px;border-radius:4px;white-space:nowrap}
 .heading,.pagination{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.catalog-pagination{justify-content:flex-start;margin-top:14px;gap:8px 12px}
+.catalog-pagination a{color:var(--accent);background:var(--tint);padding:6px 10px}
+.catalog-pagination form{display:flex;align-items:center;gap:6px}
+.catalog-pagination input{width:4.5rem}
+.catalog-pagination button{margin:0}
 .heading{margin-bottom:18px}
 .heading h1{margin:0}
 .medicine-overview{padding:22px;border-top:4px solid #09626b}
@@ -156,6 +161,15 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
 .catalog-expiry-row>input[type=checkbox]{width:20px;height:20px;min-height:0;margin:2px 0 0;accent-color:var(--accent)}
 .report-totals summary{display:inline-block;background:#09626b;color:white;padding:8px 12px;border-radius:6px;margin-bottom:12px}
 .asset-filters{margin-bottom:14px}
+.asset-mobile-heading{display:none}
+.asset-row-actions{align-items:flex-start}
+.asset-row-actions>form{display:flex}
+.asset-row-actions>a{align-self:center}
+.asset-row-actions>.asset-replenish{margin-top:0}
+.asset-replenish summary.button{display:flex;width:max-content;margin:0;padding:6px 10px;list-style:none}
+.asset-replenish summary::-webkit-details-marker{display:none}
+.asset-replenish form{margin-top:8px}
+.asset-replenish input{max-width:10rem}
 .asset-filters + .scroll td input[type=number]{max-width:6rem}
 .asset-filters + .scroll td select{min-width:8rem}
 @media (max-width:1000px){
@@ -187,8 +201,21 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
   .inventory-table .row-quantity{width:100%}
   .inventory-table [data-column="expiry"] summary{padding:5px 0}
 }
-.mobile-search,.mobile-search-options{display:none}
+.mobile-search,.mobile-search-options,.stock-mobile-heading,.stock-mobile-detail{display:none}
+.filters.catalog-mobile-filters{display:none}
 @media (max-width:700px){
+  .filters.catalog-desktop-filters{display:none}
+  .mobile-search-options[open]+.catalog-mobile-filters{display:grid}
+  .inventory-table .stock-mobile-detail{display:block}
+  .inventory-table .stock-mobile-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .mobile-quantity-action{display:flex;align-items:center;gap:6px;flex:none;margin-inline-start:auto}
+  .mobile-quantity-action input{width:3.75rem;min-height:44px;padding:6px;text-align:center}
+  .mobile-quantity-action button{margin:0;padding-inline:9px;white-space:nowrap;font-size:.88rem}
+  .inventory-table .stock-mobile-toggle summary{margin:0;padding:8px 0}
+  .inventory-table .stock-name-link{font-size:.9rem}
+  .inventory-table .stock-desktop-name,
+  .inventory-table tr:has(.stock-mobile-toggle:not([open])) .stock-name-link,
+  .inventory-table tr:has(.stock-mobile-toggle:not([open])) td:not([data-column="name"]){display:none}
   .catalog-heading .catalog-excel-action{display:none}
   .mobile-search-options:not([open]) + .desktop-search{display:none}
   section:has(> .mobile-search-options[open]) > .mobile-search{display:none}
@@ -245,4 +272,11 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
   .report-table td:last-child{border-bottom:1px solid var(--line)}
   .report-table .mobile-label{font-size:.8rem;margin-bottom:3px}
   .assets-table td:nth-child(2){font-size:1rem;font-weight:700}
+  .assets-table td:first-child:has(.asset-mobile-heading)>.cell-value{grid-column:1/-1}
+  .assets-table .asset-mobile-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .assets-table .asset-row-actions>.asset-replenish{display:none}
+  .assets-table .asset-mobile-toggle summary{min-height:44px;padding:11px 0;font-weight:700;cursor:pointer}
+  .assets-table tr:has(.asset-mobile-toggle) td:first-child .mobile-label,
+  .assets-table tr:has(.asset-mobile-toggle:not([open])) .asset-code-value,
+  .assets-table tr:has(.asset-mobile-toggle:not([open])) td:not(:first-child){display:none}
 }
