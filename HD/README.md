@@ -16,6 +16,8 @@ Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc v
 
 Mục **Giao diện** cho phép đổi cỡ chữ, chiều rộng và màu của trang. Trình duyệt ghi nhớ lựa chọn. Chế độ màu **Tự động** theo cài đặt sáng/tối của thiết bị.
 
+Trên điện thoại, mở chuyên mục, tìm kiếm, giao diện và tài khoản bằng các biểu tượng ở đầu trang. Bài có đề mục sẽ hiện nút mục lục cạnh tiêu đề.
+
 Trong **Thư viện tài liệu**, các bài được gom theo chuyên mục. Chọn một mục ở cột trái để xem hoặc tìm trong mục đó. Sau khi đăng nhập, mở **Quản lý chuyên mục** để thêm mục mới hoặc bấm **Đổi tên** bên cạnh mục cần sửa. Đường dẫn và các bài đã xếp trong mục được giữ nguyên khi đổi tên.
 
 Chọn **Chuyên mục** khi soạn, tải hoặc sửa bài. **Tự phân loại** dò từ khóa trong tiêu đề rồi đến nội dung. Bài chưa được xếp mục hoặc chưa có kết quả rõ ràng sẽ nằm trong nhóm **Chưa phân mục**. Bạn cũng có thể đổi nhãn của nhóm này trong trang quản lý.

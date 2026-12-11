@@ -1,17 +1,28 @@
 {% extends "base.html" %}
 {% set page_title = doc.title %}
-{% block sidebar %}
-{% if headings %}
-<nav class="document-toc" aria-label="Mục lục tài liệu">
-  <h2>Mục lục</h2>
+{% macro toc(mobile=false) %}
+<nav class="{{ 'mobile-menu-panel' if mobile else 'document-toc' }}" aria-label="Mục lục tài liệu">
+  {% if not mobile %}<h2>Mục lục</h2>{% endif %}
   {% for id, label, level in headings %}
   <a class="{{ level }}" href="#{{ id }}">{{ label }}</a>
   {% endfor %}
 </nav>
+{% endmacro %}
+{% block sidebar %}
+{% if headings %}
+{{ toc() }}
 {% endif %}
 {% endblock %}
 {% block body %}
-<h1>{{ doc.title }}</h1>
+<div class="article-heading">
+  <h1>{{ doc.title }}</h1>
+  {% if headings %}
+  <details class="mobile-toc mobile-disclosure" name="hd-mobile-nav">
+    <summary><span class="mobile-toc-icon" aria-hidden="true"></span><span class="visually-hidden">Mục lục</span></summary>
+    {{ toc(true) }}
+  </details>
+  {% endif %}
+</div>
 <div class="article-meta">
   <span class="format">{{ doc.kind }}</span>
   {% if doc.category_id %}

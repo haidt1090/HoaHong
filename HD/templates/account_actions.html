@@ -1,0 +1,10 @@
+{% if session.get('admin') %}
+<a class="button" href="{{ url_for('create') }}">Thêm bài</a>
+<a href="{{ url_for('change_password') }}">Đổi mật khẩu</a>
+<form method="post" action="{{ url_for('logout') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <button class="plain">Đăng xuất</button>
+</form>
+{% else %}
+<a class="button" href="{{ url_for('login') }}">Đăng nhập</a>
+{% endif %}

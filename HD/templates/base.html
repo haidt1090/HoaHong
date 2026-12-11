@@ -7,76 +7,65 @@
   <script src="{{ url_for('static', filename='appearance.js') }}"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='editor.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='mobile-navigation.js') }}" defer></script>
 </head>
 <body>
 <header class="top">
   <div class="bar">
+    <details class="mobile-library mobile-disclosure" name="hd-mobile-nav">
+      <summary><span class="mobile-menu-icon" aria-hidden="true"></span><span class="visually-hidden">Chuyên mục</span></summary>
+      {% with mobile=true %}{% include "library_navigation.html" %}{% endwith %}
+    </details>
     <a class="brand" href="{{ url_for('library') }}">
       <span class="brand-mark"><img src="{{ url_for('static', filename='logoYCHH.jpg') }}" width="575" height="532" alt=""></span>
       <span>Y Cao Hoa Hồng<small>Tài liệu hướng dẫn</small></span>
     </a>
-    <form class="search" action="{{ url_for('library') }}" role="search">
-      {% if category_filter %}<input type="hidden" name="muc" value="{{ category_filter }}">{% endif %}
-      <input name="q" type="search" maxlength="200" placeholder="Tìm tài liệu…" aria-label="Tìm tài liệu" value="{{ q|default('') }}">
-      <button>Tìm</button>
-    </form>
-    <div class="actions">
-      {% if session.get('admin') %}
-      <a class="button" href="{{ url_for('create') }}">Thêm bài</a>
-      <a href="{{ url_for('change_password') }}">Đổi mật khẩu</a>
-      <form method="post" action="{{ url_for('logout') }}">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <button class="plain">Đăng xuất</button>
-      </form>
-      {% else %}
-      <a class="button" href="{{ url_for('login') }}">Đăng nhập</a>
-      {% endif %}
-    </div>
+    {% include "search_form.html" %}
+    <details class="mobile-search mobile-disclosure" name="hd-mobile-nav">
+      <summary><span class="mobile-search-icon" aria-hidden="true"></span><span class="visually-hidden">Tìm kiếm</span></summary>
+      <div class="mobile-menu-panel">{% include "search_form.html" %}</div>
+    </details>
+    <div class="mobile-appearance-slot"></div>
+    <div class="actions">{% include "account_actions.html" %}</div>
+    <details class="mobile-account mobile-disclosure" name="hd-mobile-nav">
+      <summary><span class="mobile-account-icon" aria-hidden="true"></span><span class="visually-hidden">Tài khoản</span></summary>
+      <div class="mobile-menu-panel mobile-account-actions">{% include "account_actions.html" %}</div>
+    </details>
   </div>
 </header>
 <div class="shell">
   <aside class="navigation">
     <div class="navigation-inner">
-      <nav aria-label="Thư viện tài liệu">
-        <a class="library-home" href="{{ url_for('library') }}"{% if request.endpoint == 'library' and not category_filter %} aria-current="page"{% endif %}>Thư viện tài liệu</a>
-        <ul class="category-links">
-          {% for category in categories %}
-          <li><a href="{{ url_for('library', muc=category.id) }}"{% if category_filter == category.id|string %} aria-current="page"{% endif %}>{{ category.name }}</a></li>
-          {% endfor %}
-          {% if has_uncategorized or category_filter == 'chua-phan-muc' %}
-          <li><a href="{{ url_for('library', muc='chua-phan-muc') }}"{% if category_filter == 'chua-phan-muc' %} aria-current="page"{% endif %}>{{ uncategorized_name }}</a></li>
-          {% endif %}
-        </ul>
-        {% if session.get('admin') %}
-        <a class="manage-categories" href="{{ url_for('manage_categories') }}"{% if request.endpoint in ('manage_categories', 'rename_category') %} aria-current="page"{% endif %}>Quản lý chuyên mục</a>
-        {% endif %}
-      </nav>
+      {% include "library_navigation.html" %}
       {% block sidebar %}{% endblock %}
     </div>
   </aside>
   <details class="appearance">
     <summary>
-      <span>Giao diện</span>
+      <span class="mobile-appearance-icon" aria-hidden="true"></span>
+      <span class="appearance-label">Giao diện</span>
       <span class="appearance-show" aria-hidden="true">Hiện</span>
       <span class="appearance-hide" aria-hidden="true">Ẩn</span>
     </summary>
-    <fieldset>
-      <legend>Cỡ chữ</legend>
-      <label><input type="radio" name="size" value="small"> Nhỏ</label>
-      <label><input type="radio" name="size" value="default" checked> Mặc định</label>
-      <label><input type="radio" name="size" value="large"> Lớn</label>
-    </fieldset>
-    <fieldset>
-      <legend>Chiều rộng</legend>
-      <label><input type="radio" name="width" value="standard" checked> Tiêu chuẩn</label>
-      <label><input type="radio" name="width" value="wide"> Rộng</label>
-    </fieldset>
-    <fieldset>
-      <legend>Màu</legend>
-      <label><input type="radio" name="color" value="auto"> Tự động</label>
-      <label><input type="radio" name="color" value="light" checked> Sáng</label>
-      <label><input type="radio" name="color" value="dark"> Tối</label>
-    </fieldset>
+    <div class="appearance-options">
+      <fieldset>
+        <legend>Cỡ chữ</legend>
+        <label><input type="radio" name="size" value="small"> Nhỏ</label>
+        <label><input type="radio" name="size" value="default" checked> Mặc định</label>
+        <label><input type="radio" name="size" value="large"> Lớn</label>
+      </fieldset>
+      <fieldset>
+        <legend>Chiều rộng</legend>
+        <label><input type="radio" name="width" value="standard" checked> Tiêu chuẩn</label>
+        <label><input type="radio" name="width" value="wide"> Rộng</label>
+      </fieldset>
+      <fieldset>
+        <legend>Màu</legend>
+        <label><input type="radio" name="color" value="auto"> Tự động</label>
+        <label><input type="radio" name="color" value="light" checked> Sáng</label>
+        <label><input type="radio" name="color" value="dark"> Tối</label>
+      </fieldset>
+    </div>
   </details>
   <main id="noi-dung">
     {% block body %}<h1>{{ page_title }}</h1><p><a href="{{ url_for('library') }}">Về thư viện tài liệu</a></p>{% endblock %}

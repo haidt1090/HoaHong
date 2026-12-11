@@ -2,6 +2,7 @@
   const root = document.documentElement;
   const systemColor = matchMedia("(prefers-color-scheme: dark)");
   const desktop = matchMedia("(min-width: 67em)");
+  const mobile = matchMedia("(max-width: 730px)");
   const choices = {
     size: ["default", "small", "large"],
     width: ["standard", "wide"],
@@ -43,14 +44,34 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const panel = document.querySelector(".appearance");
+    const desktopSlot = panel.parentElement;
+    const nextInDesktop = panel.nextElementSibling;
+    const mobileSlot = document.querySelector(".mobile-appearance-slot");
     let panelState = read("panel");
     const updatePanel = () => {
-      panel.open = panelState === "open" || (panelState !== "closed" && desktop.matches);
+      if (!mobile.matches) {
+        panel.open = panelState === "open" || (panelState !== "closed" && desktop.matches);
+      }
     };
 
-    updatePanel();
+    const placePanel = () => {
+      panel.classList.toggle("mobile-disclosure", mobile.matches);
+      if (mobile.matches) {
+        panel.open = false;
+        panel.setAttribute("name", "hd-mobile-nav");
+        mobileSlot.append(panel);
+      } else {
+        panel.removeAttribute("name");
+        desktopSlot.insertBefore(panel, nextInDesktop);
+        updatePanel();
+      }
+    };
+
+    placePanel();
+    mobile.addEventListener("change", placePanel);
     desktop.addEventListener("change", updatePanel);
     panel.querySelector("summary").addEventListener("click", () => {
+      if (mobile.matches) return;
       panelState = panel.open ? "closed" : "open";
       write("panel", panelState);
     });
