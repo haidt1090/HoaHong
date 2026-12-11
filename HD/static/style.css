@@ -15,7 +15,7 @@
   --error-surface: #fff1f1;
   --table-heading: #e9f1f3;
   --table-stripe: #f7f9fa;
-  --site-width: 1216px;
+  --site-width: max(1440px, 94%);
   --paragraph-width: 78ch;
   font: 100%/1.6 "Segoe UI", Arial, sans-serif;
   color: var(--ink);
@@ -24,7 +24,7 @@
 :root[data-text-size="small"] { font-size: 87.5%; }
 :root[data-text-size="large"] { font-size: 112.5%; }
 :root[data-page-width="wide"] {
-  --site-width: 1680px;
+  --site-width: 100%;
   --paragraph-width: none;
 }
 :root[data-theme="dark"] {
@@ -53,7 +53,7 @@ button, input, select { font: inherit; }
 button { cursor: pointer; }
 a:focus-visible, input:focus-visible, button:focus-visible, summary:focus-visible, select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .top { background: var(--pale); border-bottom: 1px solid var(--line); }
-.bar, .shell { max-width: var(--site-width); margin: auto; padding-inline: clamp(16px, 4vw, 54px); }
+.bar, .shell { max-width: var(--site-width); margin: auto; padding-inline: clamp(16px, 2.5vw, 36px); }
 .bar { min-height: 82px; display: flex; align-items: center; gap: 24px; }
 .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); text-decoration: none; font-weight: 700; line-height: 1.35; }
 .brand small { display: block; color: var(--soft); font-size: .875rem; font-weight: 400; }
