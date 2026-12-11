@@ -1,0 +1,9 @@
+<label for="category">Chuyên mục</label>
+<select id="category" name="category" aria-describedby="category-help">
+  <option value="auto"{% if category_choice == 'auto' %} selected{% endif %}>Tự phân loại</option>
+  {% for category in categories %}
+  <option value="{{ category.id }}"{% if category_choice == category.id|string %} selected{% endif %}>{{ category.name }}</option>
+  {% endfor %}
+  <option value="none"{% if category_choice == 'none' %} selected{% endif %}>Chưa phân mục</option>
+</select>
+<p class="hint" id="category-help">Tự phân loại dựa trên tiêu đề và nội dung. Nếu chưa xác định được mục, bài sẽ ở Chưa phân mục.</p>

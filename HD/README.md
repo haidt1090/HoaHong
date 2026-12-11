@@ -16,6 +16,8 @@ Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc v
 
 Mục **Giao diện** cho phép đổi cỡ chữ, chiều rộng và màu của trang. Trình duyệt ghi nhớ lựa chọn. Chế độ màu **Tự động** theo cài đặt sáng/tối của thiết bị.
 
+Trong **Thư viện tài liệu**, các bài được gom theo chuyên mục. Chọn một mục ở cột trái để xem hoặc tìm trong mục đó. Sau khi đăng nhập, dùng **Thêm chuyên mục** để tạo mục mới và chọn **Chuyên mục** khi soạn, tải hoặc sửa bài. **Tự phân loại** dò từ khóa trong tiêu đề rồi đến nội dung. Các bài cũ và bài chưa có kết quả rõ ràng nằm ở **Chưa phân mục** cho đến khi được xếp vào mục.
+
 Dữ liệu và mật khẩu đã băm nằm trong `data/documents.sqlite3`, được bỏ qua bởi Git. Có thể dùng `HD_PORT` để đổi cổng và `HD_DATA` để đổi thư mục lưu.
 
 - Word `.docx` giữ nội dung, tiêu đề, danh sách, bảng và ảnh thông dụng. Dùng kiểu Heading trong Word để tạo mục lục. Lưu lại file Word `.doc` thành `.docx` trước khi tải.

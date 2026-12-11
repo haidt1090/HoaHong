@@ -16,6 +16,7 @@
       <span>Y Cao Hoa Hồng<small>Tài liệu hướng dẫn</small></span>
     </a>
     <form class="search" action="{{ url_for('library') }}" role="search">
+      {% if category_filter %}<input type="hidden" name="muc" value="{{ category_filter }}">{% endif %}
       <input name="q" type="search" maxlength="200" placeholder="Tìm tài liệu…" aria-label="Tìm tài liệu" value="{{ q|default('') }}">
       <button>Tìm</button>
     </form>
@@ -35,9 +36,23 @@
 </header>
 <div class="shell">
   <aside class="navigation">
-    {% block sidebar %}
-    <nav aria-label="Điều hướng"><a href="{{ url_for('library') }}">Thư viện tài liệu</a></nav>
-    {% endblock %}
+    <div class="navigation-inner">
+      <nav aria-label="Thư viện tài liệu">
+        <a class="library-home" href="{{ url_for('library') }}"{% if request.endpoint == 'library' and not category_filter %} aria-current="page"{% endif %}>Thư viện tài liệu</a>
+        <ul class="category-links">
+          {% for category in categories %}
+          <li><a href="{{ url_for('library', muc=category.id) }}"{% if category_filter == category.id|string %} aria-current="page"{% endif %}>{{ category.name }}</a></li>
+          {% endfor %}
+          {% if has_uncategorized or category_filter == 'chua-phan-muc' %}
+          <li><a href="{{ url_for('library', muc='chua-phan-muc') }}"{% if category_filter == 'chua-phan-muc' %} aria-current="page"{% endif %}>Chưa phân mục</a></li>
+          {% endif %}
+        </ul>
+        {% if session.get('admin') %}
+        <a class="manage-categories" href="{{ url_for('manage_categories') }}"{% if request.endpoint == 'manage_categories' %} aria-current="page"{% endif %}>Thêm chuyên mục</a>
+        {% endif %}
+      </nav>
+      {% block sidebar %}{% endblock %}
+    </div>
   </aside>
   <details class="appearance">
     <summary>

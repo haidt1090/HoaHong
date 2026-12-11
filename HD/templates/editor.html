@@ -8,6 +8,7 @@
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <label for="title">Tiêu đề</label>
   <input id="title" name="title" maxlength="160" value="{{ title }}" required>
+  {% include "category_field.html" %}
   <label id="content-label">Nội dung</label>
   <div class="toolbar" aria-label="Định dạng nội dung">
     <button type="button" data-command="formatBlock" data-value="p">Đoạn văn</button>

@@ -1,20 +1,48 @@
 {% extends "base.html" %}
-{% block body %}
-<h1>Thư viện hướng dẫn</h1>
-<p class="intro">Tra cứu tài liệu, biểu mẫu và quy trình của Y Cao Hoa Hồng.</p>
-<h2>{{ 'Kết quả tìm kiếm' if q else 'Tài liệu' }} <span class="count">{{ docs|length }}</span></h2>
-{% if q %}<p class="hint">Từ khóa “{{ q }}” · <a href="{{ url_for('library') }}">Xóa tìm kiếm</a></p>{% endif %}
-{% if docs %}
+{% set page_title = category_title or 'Thư viện hướng dẫn' %}
+
+{% macro document_list(items, show_categories=false) %}
 <ul class="documents">
-  {% for doc in docs %}
-  <li><a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a><span class="format">{{ doc.kind }}</span></li>
+  {% for doc in items %}
+  <li>
+    <div>
+      <a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a>
+      {% if show_categories and doc.category_id %}
+      <small class="document-category">{{ doc.category_name }}</small>
+      {% endif %}
+    </div>
+    <span class="format">{{ doc.kind }}</span>
+  </li>
   {% endfor %}
 </ul>
+{% endmacro %}
+
+{% block body %}
+<h1>{{ page_title }}</h1>
+{% if not category_filter %}<p class="intro">Tra cứu tài liệu, biểu mẫu và quy trình của Y Cao Hoa Hồng.</p>{% endif %}
+<h2>{{ 'Kết quả tìm kiếm' if q else 'Tài liệu' }} <span class="count">{{ docs|length }}</span></h2>
+{% if q %}<p class="hint">Từ khóa “{{ q }}” · <a href="{{ url_for('library', muc=category_filter or None) }}">Xóa tìm kiếm</a></p>{% endif %}
+{% if docs %}
+  {% if q or category_filter %}
+  {{ document_list(docs, show_categories=q and not category_filter) }}
+  {% else %}
+    {% for id, name, items in groups %}
+    <section class="document-group">
+      <h3><a href="{{ url_for('library', muc=id or 'chua-phan-muc') }}">{{ name }}</a></h3>
+      {{ document_list(items) }}
+    </section>
+    {% endfor %}
+  {% endif %}
 {% else %}
 <div class="empty">
-  {% if q %}Không tìm thấy tài liệu phù hợp.{% else %}
-  Thư viện chưa có tài liệu.{% if session.get('admin') %} <a href="{{ url_for('upload') }}">Tải file đầu tiên</a>.{% endif %}
+  {% if q %}
+  Không tìm thấy tài liệu phù hợp.
+  {% elif category_filter %}
+  Chuyên mục này chưa có tài liệu.
+  {% else %}
+  Thư viện chưa có tài liệu.
   {% endif %}
+  {% if not q and session.get('admin') %}<a href="{{ url_for('upload') }}">Tải tài liệu</a>.{% endif %}
 </div>
 {% endif %}
 {% endblock %}

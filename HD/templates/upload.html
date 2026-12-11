@@ -8,6 +8,7 @@
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <label for="title">Tiêu đề <small>(tùy chọn)</small></label>
   <input id="title" name="title" maxlength="160" value="{{ title }}" placeholder="Mặc định lấy theo tên file">
+  {% include "category_field.html" %}
   <label for="file">File Word hoặc Excel</label>
   <input id="file" name="file" type="file" accept=".docx,.xlsx,.xls" required aria-describedby="file-help">
   <p class="hint" id="file-help">.docx, .xlsx hoặc .xls · Tối đa 12 MB</p>

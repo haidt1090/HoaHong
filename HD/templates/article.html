@@ -1,20 +1,22 @@
 {% extends "base.html" %}
 {% set page_title = doc.title %}
 {% block sidebar %}
-<nav aria-label="Mục lục tài liệu">
-  <a href="{{ url_for('library') }}">Thư viện tài liệu</a>
-  {% if headings %}
+{% if headings %}
+<nav class="document-toc" aria-label="Mục lục tài liệu">
   <h2>Mục lục</h2>
   {% for id, label, level in headings %}
   <a class="{{ level }}" href="#{{ id }}">{{ label }}</a>
   {% endfor %}
-  {% endif %}
 </nav>
+{% endif %}
 {% endblock %}
 {% block body %}
 <h1>{{ doc.title }}</h1>
 <div class="article-meta">
   <span class="format">{{ doc.kind }}</span>
+  {% if doc.category_id %}
+  <a href="{{ url_for('library', muc=doc.category_id) }}">{{ doc.category_name }}</a>
+  {% endif %}
   {% if session.get('admin') %}
   <div class="actions">
     <a href="{{ url_for('edit', slug=doc.slug) }}">Sửa bài</a>
