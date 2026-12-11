@@ -4,6 +4,6 @@
   {% for category in categories %}
   <option value="{{ category.id }}"{% if category_choice == category.id|string %} selected{% endif %}>{{ category.name }}</option>
   {% endfor %}
-  <option value="none"{% if category_choice == 'none' %} selected{% endif %}>Chưa phân mục</option>
+  <option value="none"{% if category_choice == 'none' %} selected{% endif %}>{{ uncategorized_name }}</option>
 </select>
-<p class="hint" id="category-help">Tự phân loại dựa trên tiêu đề và nội dung. Nếu chưa xác định được mục, bài sẽ ở Chưa phân mục.</p>
+<p class="hint" id="category-help">Tự phân loại dựa trên tiêu đề và nội dung. Nếu chưa xác định được mục, bài sẽ ở {{ uncategorized_name }}.</p>

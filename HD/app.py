@@ -27,6 +27,7 @@ app.config.update(
 ADMIN_USERNAME = "admin"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 UNCATEGORIZED_FILTER = "chua-phan-muc"
+UNCATEGORIZED_ID = 0
 UNCATEGORIZED_NAME = "Chưa phân mục"
 DEFAULT_CATEGORIES = {
     "Sức khỏe": ("dinh dưỡng", "khám bệnh", "chăm sóc bệnh nhân"),
@@ -69,9 +70,14 @@ with connect() as con:
     columns = {row["name"] for row in con.execute("PRAGMA table_info(documents)")}
     if "category_id" not in columns:
         con.execute("ALTER TABLE documents ADD COLUMN category_id INTEGER REFERENCES categories(id)")
-    con.executemany(
-        "INSERT OR IGNORE INTO categories (name, name_key) VALUES (?, ?)",
-        [(name, search_key(name)) for name in DEFAULT_CATEGORIES],
+    if not con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
+        con.executemany(
+            "INSERT INTO categories (name, name_key) VALUES (?, ?)",
+            [(name, search_key(name)) for name in DEFAULT_CATEGORIES],
+        )
+    con.execute(
+        "INSERT INTO categories (id, name, name_key) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+        (UNCATEGORIZED_ID, UNCATEGORIZED_NAME, search_key(UNCATEGORIZED_NAME)),
     )
     con.execute("CREATE INDEX IF NOT EXISTS documents_category_idx ON documents (category_id)")
     con.execute("""CREATE TABLE IF NOT EXISTS admin_account (
@@ -92,9 +98,19 @@ def get_categories():
     if "categories" not in g:
         with connect() as con:
             g.categories = con.execute(
-                "SELECT id, name FROM categories ORDER BY name_key"
+                "SELECT id, name FROM categories WHERE id != ? ORDER BY name_key",
+                (UNCATEGORIZED_ID,),
             ).fetchall()
     return g.categories
+
+
+def get_uncategorized_name():
+    if "uncategorized_name" not in g:
+        with connect() as con:
+            g.uncategorized_name = con.execute(
+                "SELECT name FROM categories WHERE id = ?", (UNCATEGORIZED_ID,)
+            ).fetchone()["name"]
+    return g.uncategorized_name
 
 
 def detect_category(title, plain):
@@ -164,6 +180,7 @@ def forms():
         "csrf_token": csrf_token,
         "categories": get_categories(),
         "has_uncategorized": has_uncategorized,
+        "uncategorized_name": get_uncategorized_name(),
     }
 
 
@@ -207,6 +224,10 @@ def require_admin():
         abort(403)
 
 
+def category_name_is_valid(name, key):
+    return len(name) <= 80 and any(character.isalnum() for character in key)
+
+
 @app.route("/hd/chuyen-muc", methods=["GET", "POST"])
 def manage_categories():
     require_admin()
@@ -214,13 +235,9 @@ def manage_categories():
         return render_template("categories.html")
     name = " ".join(request.form.get("name", "").split())
     key = search_key(name)
-    if len(name) > 80 or not any(character.isalnum() for character in key):
+    if not category_name_is_valid(name, key):
         return render_template(
             "categories.html", name=name, error="Nhập tên chuyên mục từ 1 đến 80 ký tự."
-        ), 400
-    if key == search_key(UNCATEGORIZED_NAME):
-        return render_template(
-            "categories.html", name=name, error="Tên này dành cho tài liệu chưa được xếp mục."
         ), 400
     with connect() as con:
         created = con.execute(
@@ -232,6 +249,37 @@ def manage_categories():
             "categories.html", name=name, error="Tên chuyên mục đã tồn tại."
         ), 400
     flash("Đã thêm chuyên mục.")
+    return redirect(url_for("manage_categories"), 303)
+
+
+@app.route("/hd/chuyen-muc/<int:category_id>/doi-ten", methods=["GET", "POST"])
+def rename_category(category_id):
+    require_admin()
+    with connect() as con:
+        category = con.execute(
+            "SELECT id, name FROM categories WHERE id = ?", (str(category_id),)
+        ).fetchone()
+    if category is None:
+        abort(404)
+    if request.method == "GET":
+        return render_template("category_rename.html", name=category["name"])
+
+    name = " ".join(request.form.get("name", "").split())
+    key = search_key(name)
+    if not category_name_is_valid(name, key):
+        return render_template(
+            "category_rename.html", name=name, error="Nhập tên chuyên mục từ 1 đến 80 ký tự."
+        ), 400
+    with connect() as con:
+        changed = con.execute(
+            "UPDATE OR IGNORE categories SET name = ?, name_key = ? WHERE id = ?",
+            (name, key, category["id"]),
+        ).rowcount
+    if not changed:
+        return render_template(
+            "category_rename.html", name=name, error="Tên chuyên mục đã tồn tại."
+        ), 400
+    flash("Đã đổi tên chuyên mục.")
     return redirect(url_for("manage_categories"), 303)
 
 
@@ -281,7 +329,7 @@ def library():
     condition = ""
     parameters = ()
     if category_filter == UNCATEGORIZED_FILTER:
-        category_title = UNCATEGORIZED_NAME
+        category_title = get_uncategorized_name()
         condition = "WHERE d.category_id IS NULL"
     elif category_filter:
         category = next(
@@ -310,7 +358,7 @@ def library():
         for item in get_categories() if item["id"] in grouped_docs
     ]
     if None in grouped_docs:
-        groups.append((None, UNCATEGORIZED_NAME, grouped_docs[None]))
+        groups.append((None, get_uncategorized_name(), grouped_docs[None]))
     return render_template(
         "library.html", docs=docs, q=query, category_filter=category_filter,
         category_title=category_title, groups=groups,

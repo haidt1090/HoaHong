@@ -1,8 +1,24 @@
 {% extends "base.html" %}
-{% set page_title = 'Thêm chuyên mục' %}
+{% set page_title = 'Quản lý chuyên mục' %}
 {% block body %}
 <h1>{{ page_title }}</h1>
 {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+<h2>Chuyên mục hiện có</h2>
+<ul class="documents">
+  {% for category in categories %}
+  <li>
+    <span>{{ category.name }}</span>
+    <a href="{{ url_for('rename_category', category_id=category.id) }}" aria-label="Đổi tên {{ category.name }}">Đổi tên</a>
+  </li>
+  {% endfor %}
+  <li>
+    <div>
+      {{ uncategorized_name }} <small class="document-category">Nhãn dành cho bài chưa có chuyên mục</small>
+    </div>
+    <a href="{{ url_for('rename_category', category_id=0) }}" aria-label="Đổi tên {{ uncategorized_name }}">Đổi tên</a>
+  </li>
+</ul>
+<h2>Thêm chuyên mục</h2>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <form class="upload" method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
