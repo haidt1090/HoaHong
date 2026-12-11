@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% set page_title = "Đăng nhập quản trị" %}
+{% block body %}
+<h1>Đăng nhập quản trị</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="upload" method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label for="password">Mật khẩu quản trị</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button class="button">Đăng nhập</button>
+</form>
+{% endblock %}

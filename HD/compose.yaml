@@ -1,0 +1,14 @@
+services:
+  hd:
+    build: .
+    environment:
+      HD_ADMIN_PASSWORD: "${HD_ADMIN_PASSWORD:?Set HD_ADMIN_PASSWORD in .env}"
+      HD_SECURE_COOKIE: "${HD_SECURE_COOKIE:-0}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - documents:/data
+    restart: unless-stopped
+
+volumes:
+  documents:

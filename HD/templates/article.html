@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% set page_title = doc.title %}
+{% block sidebar %}
+<nav aria-label="Mục lục tài liệu">
+  <a href="{{ url_for('library') }}">Thư viện tài liệu</a>
+  {% if headings %}
+  <h2>Mục lục</h2>
+  {% for id, label, level in headings %}
+  <a class="{{ level }}" href="#{{ id }}">{{ label }}</a>
+  {% endfor %}
+  {% endif %}
+</nav>
+{% endblock %}
+{% block body %}
+<h1>{{ doc.title }}</h1>
+<div class="article-meta">
+  <span class="format">{{ doc.kind }}</span>
+  {% if session.get('admin') %}
+  <div class="actions">
+    <a href="{{ url_for('edit', slug=doc.slug) }}">Sửa bài</a>
+    <form method="post" action="{{ url_for('delete', slug=doc.slug) }}" data-confirm="Xóa bài này vĩnh viễn?">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="plain danger">Xóa bài</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+<article>{{ content }}</article>
+{% endblock %}

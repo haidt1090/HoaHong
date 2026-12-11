@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Thư viện hướng dẫn</h1>
+<p class="intro">Tra cứu tài liệu, biểu mẫu và quy trình của Y Cao Hoa Hồng.</p>
+<h2>{{ 'Kết quả tìm kiếm' if q else 'Tài liệu' }} <span class="count">{{ docs|length }}</span></h2>
+{% if q %}<p class="hint">Từ khóa “{{ q }}” · <a href="{{ url_for('library') }}">Xóa tìm kiếm</a></p>{% endif %}
+{% if docs %}
+<ul class="documents">
+  {% for doc in docs %}
+  <li><a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a><span class="format">{{ doc.kind }}</span></li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty">
+  {% if q %}Không tìm thấy tài liệu phù hợp.{% else %}
+  Thư viện chưa có tài liệu.{% if session.get('admin') %} <a href="{{ url_for('upload') }}">Tải file đầu tiên</a>.{% endif %}
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

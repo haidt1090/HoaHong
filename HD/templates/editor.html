@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% set page_title = 'Sửa bài' if doc else 'Thêm bài' %}
+{% block body %}
+<h1>{{ page_title }}</h1>
+{% if not doc %}<p><a href="{{ url_for('upload') }}">Tải Word hoặc Excel để tạo bài</a></p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="upload editor" method="post" data-editor>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label for="title">Tiêu đề</label>
+  <input id="title" name="title" maxlength="160" value="{{ title }}" required>
+  <label id="content-label">Nội dung</label>
+  <div class="toolbar" aria-label="Định dạng nội dung">
+    <button type="button" data-command="formatBlock" data-value="p">Đoạn văn</button>
+    <button type="button" data-command="formatBlock" data-value="h2">Tiêu đề mục</button>
+    <button type="button" data-command="formatBlock" data-value="h3">Tiêu đề phụ</button>
+    <button type="button" data-command="bold">Đậm</button>
+    <button type="button" data-command="italic">Nghiêng</button>
+    <button type="button" data-command="insertUnorderedList">Danh sách</button>
+  </div>
+  <article id="editor-content" contenteditable="true" role="textbox" tabindex="0" aria-multiline="true" aria-labelledby="content-label">{{ content }}</article>
+  <textarea name="html" hidden></textarea>
+  <button class="button">Lưu bài</button>
+</form>
+{% endblock %}

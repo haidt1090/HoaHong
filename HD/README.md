@@ -1,0 +1,32 @@
+# Thư viện hướng dẫn Y Cao Hoa Hồng
+
+Trang tra cứu tài liệu công ty tại đường dẫn `/hd/`. Người dùng chọn file rồi đọc nội dung trên trang HTML có link riêng. Tìm kiếm theo tiêu đề và nội dung, có hỗ trợ gõ tiếng Việt không dấu.
+
+## Chạy trên Windows
+
+Cần Python 3.12 trở lên. Trong PowerShell tại thư mục này:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
+```
+
+Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc và tìm kiếm. Dùng mật khẩu quản trị trong `data/admin-password.txt` để đăng nhập, sau đó chọn **Thêm bài** để soạn trực tiếp hoặc tải Word/Excel. Mở một bài để sửa hoặc xóa. Có thể đặt `HD_ADMIN_PASSWORD` để dùng mật khẩu riêng.
+
+Dữ liệu nằm trong `data/documents.sqlite3`, được bỏ qua bởi Git. Có thể dùng `HD_PORT` để đổi cổng và `HD_DATA` để đổi thư mục lưu.
+
+- Word `.docx` giữ nội dung, tiêu đề, danh sách, bảng và ảnh thông dụng. Dùng kiểu Heading trong Word để tạo mục lục. Lưu lại file Word `.doc` thành `.docx` trước khi tải.
+- Excel `.xlsx` và `.xls` hiển thị từng sheet đang hiện. Dòng đầu có dữ liệu trở thành tiêu đề cột. Tính công thức và lưu file trong Excel trước khi tải nếu cần xem kết quả công thức. Bản web tập trung vào giá trị và cấu trúc bảng, nên định dạng, biểu đồ và bố cục in có thể khác bản gốc.
+- Giới hạn mỗi lượt là 12 MB tổng dung lượng yêu cầu tải lên và 100.000 ô Excel.
+
+## Docker Compose
+
+Tạo file `.env` ở thư mục này và đặt `HD_ADMIN_PASSWORD` thành mật khẩu quản trị riêng.
+
+```powershell
+docker compose up --build -d
+docker compose logs -f hd
+```
+
+Mở cùng địa chỉ local. Dữ liệu trong volume `documents`. Mặc định chỉ mở cổng trên loopback. Khi đưa lên domain, cấu hình reverse proxy HTTPS chuyển nguyên prefix `/hd/` vào dịch vụ và đặt `HD_SECURE_COOKIE=1` trong `.env`. Trang đọc và tra cứu mở công khai. Dùng mật khẩu quản trị để thêm, sửa và xóa bài.
