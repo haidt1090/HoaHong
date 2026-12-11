@@ -65,8 +65,9 @@ for (const column of ['email','phone']) {
   if (!accountColumns.some(existing => existing.name === column)) db.exec(`ALTER TABLE account ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
 }
 if (!accountColumns.some(column => column.name === 'hidden_catalog_columns')) db.exec("ALTER TABLE account ADD COLUMN hidden_catalog_columns TEXT NOT NULL DEFAULT '[]'");
+if (!accountColumns.some(column => column.name === 'archived')) db.exec('ALTER TABLE account ADD COLUMN archived TEXT');
 const assetColumns = db.prepare('PRAGMA table_info(asset)').all();
-for (const [name,type] of Object.entries({quantity:'INTEGER NOT NULL DEFAULT 1',manager_id:'INTEGER REFERENCES account(id)',archived:'TEXT',stock_item:'INTEGER REFERENCES medicine(id)',catalog_code:'TEXT COLLATE NOCASE'})) {
+for (const [name,type] of Object.entries({quantity:'INTEGER NOT NULL DEFAULT 1',manager_id:'INTEGER REFERENCES account(id)',archived:'TEXT',stock_item:'INTEGER REFERENCES medicine(id)',catalog_code:'TEXT COLLATE NOCASE',latest_issue:'INTEGER',latest_issue_at:'TEXT',issued_total:'INTEGER'})) {
   if (!assetColumns.some(column => column.name === name)) db.exec(`ALTER TABLE asset ADD COLUMN ${name} ${type}`);
 }
 db.exec(`CREATE TABLE IF NOT EXISTS asset_change (
@@ -169,7 +170,7 @@ const sessionToken = req => (req.headers.cookie || '').match(/(?:^|;\s*)kho_sess
 const sessionUser = req => {
   const token = sessionToken(req);
   if (!token) return;
-  return db.prepare('SELECT account.id,username,name,role,hidden_catalog_columns FROM account JOIN session ON account.id=session.account WHERE token=? AND expires>?').get(hash(token),Date.now());
+  return db.prepare('SELECT account.id,username,name,role,hidden_catalog_columns FROM account JOIN session ON account.id=session.account WHERE token=? AND expires>? AND account.archived IS NULL').get(hash(token),Date.now());
 };
 const cookie = (token, age) => `kho_session=${token}; Path=${root}; HttpOnly; SameSite=Strict; Max-Age=${age}${process.env.KHO_HTTPS === '1' ? '; Secure' : ''}`;
 function passwordHash(password) {
@@ -199,7 +200,7 @@ function pendingAssetReceipts(user,returnField) {
     FROM handover JOIN asset ON asset.id=handover.asset
     WHERE handover.recipient_user=? AND (handover.self_service=1 OR handover.approved_by IS NOT NULL) AND handover.confirmed IS NULL AND handover.cancelled IS NULL AND asset.archived IS NULL
     ORDER BY handover.id DESC`,user.id);
-  return `<section id="xac-nhan-tai-san"><h2>Tài sản chờ bạn xác nhận</h2>${table(['Mã','Tên tài sản','Số lượng','Người quản lý','Thao tác'],receipts.map(row => [esc(row.code),esc(row.name),row.quantity,esc(row.keeper || '—'),form('confirm',hidden('id',row.asset)+hidden('handover',row.id)+hidden(returnField,'1'),'Xác nhận đã nhận')]),'Bạn không có tài sản nào chờ xác nhận.')}</section>`;
+  return `<section id="xac-nhan-tai-san" data-live-kho aria-live="polite"><h2>Tài sản chờ bạn xác nhận</h2>${table(['Mã','Tên tài sản','Số lượng','Người quản lý','Thao tác'],receipts.map(row => [esc(row.code),esc(row.name),row.quantity,esc(row.keeper || '—'),form('confirm',hidden('id',row.asset)+hidden('handover',row.id)+hidden(returnField,'1'),'Xác nhận đã nhận')]),'Bạn không có tài sản nào chờ xác nhận.')}</section>`;
 }
 
 function profilePage(user,formState) {
@@ -211,17 +212,43 @@ function profilePage(user,formState) {
     ${pendingAssetReceipts(user,'return_profile')}`;
 }
 
-function accountsPage(user) {
-  const accounts = query('SELECT id,username,name,role FROM account ORDER BY name,username');
+const accountSearch = params => (params.get('q') || '').slice(0,120).trim();
+const accountPageNumber = params => Math.max(1,Math.min(1000000,Number.parseInt(params.get('page'),10) || 1));
+const accountListReturn = (data,notice) => `users?${new URLSearchParams({...notice,q:accountSearch(data),page:accountPageNumber(data)})}#danh-sach-tai-khoan`;
+
+function accountsPage(user,params) {
+  const search = accountSearch(params);
+  const term = normalize(search);
+  const accounts = query('SELECT id,username,name,role FROM account WHERE archived IS NULL ORDER BY name COLLATE NOCASE,username')
+    .filter(account => normalize(account.name).includes(term) || normalize(account.username).includes(term));
+  const pageSize = 12;
+  const pages = Math.max(1,Math.ceil(accounts.length/pageSize));
+  const page = Math.min(pages,accountPageNumber(params));
+  const selection = hidden('q',search)+hidden('page',page);
+  const pageUrl = number => `${root}users?${esc(new URLSearchParams({q:search,page:number}))}#danh-sach-tai-khoan`;
+  const pageLink = (number,label) => `<a href="${pageUrl(number)}">${label}</a>`;
+  const pagination = pages > 1 ? `<div class="pagination catalog-pagination" aria-label="Trang tài khoản">${page > 1 ? pageLink(page-1,'Trang trước') : ''}<span>Trang ${page} / ${pages}</span>${page < pages ? pageLink(page+1,'Trang sau') : ''}
+    <form method="get" action="${root}users#danh-sach-tai-khoan">${hidden('q',search)}<input aria-label="Số trang" type="number" name="page" inputmode="numeric" min="1" max="${pages}" value="${page}" required><button>Đến trang</button></form></div>` : '';
   const requests = query('SELECT account.id,account.username,account.name,password_request.requested FROM password_request JOIN account ON account.id=password_request.account ORDER BY requested DESC,account.id');
-  const resetForm = id => `<details><summary>Đặt lại mật khẩu</summary>${form('resetPassword',hidden('id',id)+'<label>Mật khẩu mới<input type="password" name="password" maxlength="128" autocomplete="new-password" required></label>','Xác nhận đặt lại')}</details>`;
+  const resetForm = id => `<details><summary>Đặt lại mật khẩu</summary>${form('resetPassword',hidden('id',id)+selection+'<label>Mật khẩu mới<input type="password" name="password" maxlength="128" autocomplete="new-password" required></label>','Xác nhận đặt lại')}</details>`;
   const resetAction = id => id === user.id ? `<a href="${root}profile">Đổi mật khẩu của tôi</a>` : resetForm(id);
-  const permissionForm = account => `<details class="column-settings"><summary>Quyền Kho và Tài sản</summary><form method="post" action="${root}permissions">${hidden('id',account.id)}
+  const permissionForm = account => `<details class="column-settings"><summary>Quyền Kho và Tài sản</summary><form method="post" action="${root}permissions">${hidden('id',account.id)}${selection}
     ${Object.entries(permissionGroups).map(([group,items]) => `<fieldset><legend>${group}</legend><div class="column-options">${Object.entries(items).map(([key,label]) => `<label><input type="checkbox" name="permission" value="${key}" ${hasPermission(account,key) ? 'checked' : ''} ${permissionEligible(account.role,key) ? '' : 'disabled'}>${label}</label>`).join('')}</div></fieldset>`).join('')}
     <div class="row-actions"><button>Lưu quyền</button><button name="reset" value="1">Theo vai trò</button></div></form></details>`;
   return `<h1>Tài khoản</h1><section><h2>Yêu cầu đặt lại mật khẩu${requests.length ? ` (${requests.length})` : ''}</h2>${table(['Tên đăng nhập','Họ tên','Thời gian gửi','Thao tác'],requests.map(a => [esc(a.username),esc(a.name),esc(timestamp(a.requested)),resetAction(a.id)]),'Chưa có yêu cầu chờ xử lý.')}</section>
     <section><h2>Tạo tài khoản</h2>${form('users',field('Tên đăng nhập','username')+field('Họ tên','name')+field('Mật khẩu','password','password')+select('Quyền','role',Object.entries(roles).reverse().map(([id,label]) => option(id,label)).join('')),'Tạo tài khoản')}</section>
-    <section><h2>Phân quyền và mật khẩu</h2>${table(['Tên đăng nhập','Họ tên','Vai trò','Quyền thao tác','Mật khẩu'],accounts.map(a => [esc(a.username),esc(a.name),a.id === user.id ? esc(roles[a.role]) : form('role',hidden('id',a.id)+select('Quyền','role',Object.entries(roles).map(([id,label]) => option(id,label,id === a.role)).join('')),'Lưu vai trò'),permissionForm(a),resetAction(a.id)]),'Chưa có tài khoản.')}</section>`;
+    <section id="danh-sach-tai-khoan"><h2>Phân quyền và mật khẩu</h2>
+      <form class="daily-filter" method="get" action="${root}users#danh-sach-tai-khoan">${field('Tìm theo họ tên hoặc tên đăng nhập','q','search',search,false)}<button>Tìm</button></form>
+      ${table(['Tên đăng nhập','Họ tên','Vai trò','Quyền thao tác','Mật khẩu','Thao tác'],accounts.slice((page-1)*pageSize,page*pageSize).map(a => {
+        const id = `role-${a.id}`;
+        const own = a.id === user.id;
+        const role = own ? esc(roles[a.role]) : `<select name="role" form="${id}" aria-label="Vai trò của ${esc(a.username)}">${Object.entries(roles).map(([key,label]) => option(key,label,key === a.role)).join('')}</select>`;
+        const removeLink = `${root}users?${esc(new URLSearchParams({q:search,page,remove_account:a.id}))}#account-${a.id}`;
+        const action = own ? '—' : `<div id="account-${a.id}" class="row-actions account-role-actions"><form id="${id}" class="account-role-action" method="post" action="${root}role">${hidden('id',a.id)}${selection}<button>Lưu vai trò</button></form>
+          <a class="button danger" href="${removeLink}">Xóa</a></div>${params.get('remove_account') === String(a.id) ? `<form class="account-remove" method="post" action="${root}deleteAccount">${hidden('id',a.id)}${selection}
+          <p>Xóa tài khoản <strong>${esc(a.username)}</strong>? Tài khoản sẽ bị đăng xuất và mất quyền đăng nhập.</p><div class="row-actions"><button class="danger-button">Xác nhận xóa</button><a href="${pageUrl(page)}">Hủy</a></div></form>` : ''}`;
+        return [esc(a.username),esc(a.name),role,permissionForm(a),resetAction(a.id),action];
+      }),'Không tìm thấy tài khoản phù hợp.')}${pagination}</section>`;
 }
 
 function loginPage(params) {
@@ -395,6 +422,7 @@ function dailyOverviewCells(item,sales,saleDetails,showSaleDate = false) {
 }
 
 function reportPage(params,user) {
+  if (params.get('location') === 'equipment' || params.has('equipment')) return equipmentReportPage(params);
   const period = reportPeriod(params);
   const {day,month,days,first,last} = period;
   const search = searchText(params);
@@ -425,7 +453,7 @@ function reportPage(params,user) {
   const historyUrl = `${root}reports?${paramsFor('history','1')}`;
   const reportFilter = (type,label,input) => `<form method="get" action="${root}reports">${hidden('mode',type)}${hidden('q',search)}${hidden('location',location)}${input}<button>${label}</button></form>`;
   return `<div class="heading report-title"><h1>Báo cáo nhập xuất tồn</h1><div class="report-downloads"><a class="button" href="${root}reports?${paramsFor('export','xml')}">Xuất XML mở bằng Excel</a><a class="button" href="${root}reports?${paramsFor('export','html')}">Xuất HTML</a></div></div>
-    <section><form class="daily-filter report-search" method="get" action="${root}reports">${[...savedSelection].filter(([key]) => !['q','location'].includes(key)).map(([key,value]) => hidden(key,value)).join('')}${detail ? hidden('detail',detail) : ''}${field('Tìm theo mã hoặc tên thuốc','q','search',search,false)}${select('Vị trí lịch sử và tổng kỳ','location',Object.entries(reportLocations).map(([key,label]) => option(key,label,key === location)).join(''))}<button>Lọc báo cáo</button></form></section>
+    <section><form class="daily-filter report-search" method="get" action="${root}reports">${[...savedSelection].filter(([key]) => !['q','location'].includes(key)).map(([key,value]) => hidden(key,value)).join('')}${detail ? hidden('detail',detail) : ''}${field('Tìm theo mã hoặc tên thuốc','q','search',search,false)}${select('Vị trí lịch sử và tổng kỳ','location',Object.entries(reportLocations).map(([key,label]) => option(key,label,key === location)).join('')+option('equipment','Vật tư'))}<button>Lọc báo cáo</button><a href="${root}reports?equipment=1">Báo cáo vật tư</a></form></section>
     <section class="report-totals"><h2>Tổng số tiền${search ? ` · ${esc(search)}` : ''}</h2><p class="report-equation">${reportLocations[location]} · Kỳ ${date(first)} – ${date(last)}</p><div class="cards">${reportSummary(scoped,1)}${reportSummary(scoped,-1)}</div></section>
     <section><h2>Tồn theo từng thuốc${first <= dailyEnd ? ` · ${date(overviewFirst)}${multiDay ? ` – ${date(closingDay)}` : ''}` : ''}</h2><p class="report-equation">Tồn kho và tồn quầy chốt tại ngày cuối đang xem. Số lượng xuất và tiền cộng dồn trong khoảng ngày hiển thị.</p>
     <div class="cards report-filters">
@@ -435,6 +463,50 @@ function reportPage(params,user) {
     </div>
     ${table(dailyOverviewHeaders,Array.from(overview.values(),item => dailyOverviewCells(item,sales,saleDetails,multiDay)),'Không có tồn kho hoặc xuất quầy trong kỳ.','report-table')}</section>
     ${user.role === 'admin' ? `<section><div class="heading"><h2>Lịch sử nhập xuất kho và quầy</h2><a class="button icon-action" href="${historyUrl}">${icon('history')}<span>Xem lịch sử và xuất Excel</span></a></div>${table(movementHeaders,history.slice(0,8).map(movementCells),'Chưa có giao dịch trong kỳ.')}</section>` : ''}`;
+}
+
+function equipmentReportPage(params) {
+  const search = searchText(params);
+  const people = new Map();
+  for (const row of query(`WITH usage AS (
+      SELECT a.stock_item, h.recipient_user AS holder, SUM(COALESCE(a.latest_issue,a.quantity)) AS in_use
+      FROM asset a JOIN handover h ON h.id=(SELECT id FROM handover WHERE asset=a.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1)
+      WHERE a.archived IS NULL AND a.status='Đang sử dụng' AND h.recipient_user IS NOT NULL GROUP BY a.stock_item,h.recipient_user
+    ), totals AS (
+      SELECT stock_item,holder,SUM(quantity) AS issued,0 AS in_use FROM equipment_issue WHERE holder IS NOT NULL GROUP BY stock_item,holder
+      UNION ALL SELECT stock_item,holder,0,in_use FROM usage
+    )
+    SELECT stock_item,account.name,account.username,SUM(issued) AS issued,SUM(in_use) AS in_use
+    FROM totals JOIN account ON account.id=totals.holder GROUP BY stock_item,holder HAVING SUM(in_use)>0
+    ORDER BY account.name,account.username`)) {
+    if (!people.has(row.stock_item)) people.set(row.stock_item,[]);
+    people.get(row.stock_item).push(row);
+  }
+  const rows = query(`WITH issued AS (
+      SELECT stock_item AS medicine,SUM(issued_total) AS total FROM asset WHERE stock_item IS NOT NULL GROUP BY stock_item
+    ), in_use AS (
+      SELECT a.stock_item, SUM(COALESCE(a.latest_issue,a.quantity)) AS total FROM asset a
+      WHERE a.archived IS NULL AND a.status='Đang sử dụng'
+        AND (EXISTS (SELECT 1 FROM handover WHERE asset=a.id AND confirmed IS NOT NULL)
+          OR NOT EXISTS (SELECT 1 FROM handover WHERE asset=a.id AND confirmed IS NULL AND cancelled IS NULL))
+      GROUP BY a.stock_item
+    )
+    SELECT m.id,m.code,m.name,m.unit,COALESCE(issued.total,0) AS issued,COALESCE(in_use.total,0) AS in_use
+    FROM medicine m LEFT JOIN issued ON issued.medicine=m.id LEFT JOIN in_use ON in_use.stock_item=m.id
+    WHERE m.stock_kind='equipment' AND (m.archived IS NULL OR issued.total>0)
+    ORDER BY m.name COLLATE NOCASE,m.code`).filter(matchMedicine(search));
+  return `<p><a class="back" href="${root}reports">Quay lại báo cáo kho thuốc</a></p>
+    <div class="heading"><h1>Báo cáo vật tư</h1></div>
+    <section><form class="daily-filter" method="get" action="${root}reports">${hidden('equipment','1')}
+      ${field('Tìm theo mã hoặc tên vật tư','q','search',search,false)}<button>Tìm</button></form>
+      <p class="report-equation">Tổng đã cấp cộng dồn các lần cấp từ kho. Số lượng đang dùng lấy theo lần cấp gần nhất trên từng dòng tài sản đang sử dụng.</p>
+      ${table(['Mã vật tư','Tên vật tư','Đơn vị tính','Tổng đã cấp','Số lượng đang dùng'],
+        rows.map(row => {
+          const holders = people.get(row.id) || [];
+          const details = holders.length ? `<details><summary>Người đang dùng (${holders.length})</summary><ul>${holders.map(person =>
+            `<li>${esc(person.name)} (${esc(person.username)}) · Đã cấp <strong>${person.issued}</strong> · Đang dùng <strong>${person.in_use}</strong></li>`).join('')}</ul></details>` : '';
+          return [esc(row.code),esc(row.name)+details,esc(row.unit),row.issued,row.in_use];
+        }),'Không tìm thấy vật tư phù hợp.','report-table')}</section>`;
 }
 
 const movementHeaders = ['Thời điểm','Thuốc','Hạn dùng','Nghiệp vụ','Số lượng','Đơn giá','Thành tiền','Người thao tác','Ghi chú'];
@@ -955,7 +1027,7 @@ function medicinePage(params, formState, user) {
   const catalogFilterForm = mobile => `<form class="filters desktop-search ${mobile ? 'catalog-mobile-filters' : 'catalog-desktop-filters'}" method="get" action="${root}">${field('Tìm theo mã hoặc tên thuốc','q','search',search,false)}
       ${searchableCatalogFilter('Nhóm thuốc','group',[['','Tất cả nhóm'],['ungrouped','Chưa phân loại'],...groups.map(g => [`group:${g}`,g])],group,mobile)}
       ${searchableCatalogFilter('Người quản lý','manager',[['','Tất cả'],['none','Chưa gán'],...managers.map(name => [`person:${name}`,name])],manager,mobile)}
-      <label>Tình trạng<select name="filter">${option('','Tất cả đang theo dõi')}${option('out','Hết hàng',filter === 'out')}${option('soon','Sắp hết hạn (dưới 3 tháng)',filter === 'soon')}${option('expired','Có tồn hết hạn',filter === 'expired')}${option('archived','Đã xóa',filter === 'archived')}</select></label><button>Lọc</button><a href="${root}">Xóa bộ lọc</a></form>`;
+      <label>Tình trạng<select name="filter">${option('','Tất cả đang theo dõi')}${option('out','Hết hàng',filter === 'out')}${option('soon','Sắp hết hạn (dưới 3 tháng)',filter === 'soon')}${option('expired','Có tồn hết hạn',filter === 'expired')}${option('archived','Đã xóa',filter === 'archived')}</select></label><button>Tìm</button><a href="${root}">Xóa bộ lọc</a></form>`;
   return `<div class="heading"><h1>Kho thuốc</h1>${canAdd ? `<a class="button icon-action" href="${root}?add=1">${icon('add')}<span>Thêm thuốc</span></a>` : ''}</div>
     ${canAdd && params.has('add') ? `<section id="new-medicine"><p><a class="back" href="${root}">Quay lại danh mục thuốc</a></p><h2>Thêm thuốc</h2>${params.has('medicineAdded') ? '<p class="notice success" role="status">Đã lưu thuốc. Bạn có thể thêm thuốc tiếp theo.</p>' : ''}${newMedicineForm(groups,formState,canReceive)}</section>` : ''}
     <section>${mobileSearch(root,'Tìm theo mã hoặc tên thuốc',search,group || manager || filter)}${catalogFilterForm(true)}${catalogFilterForm(false)}</section>
@@ -972,9 +1044,77 @@ db.exec(`CREATE TRIGGER IF NOT EXISTS handover_quantity_snapshot AFTER INSERT ON
   WHEN NEW.quantity_snapshot IS NULL BEGIN
     UPDATE handover SET quantity_snapshot=(SELECT quantity FROM asset WHERE id=NEW.asset) WHERE id=NEW.id;
   END;`);
-const canReviewAsset = (change,user) => hasPermission({id:change.reviewer,role:change.reviewer_role},'asset_review') ? change.reviewer === user.id : user.role === 'admin';
-const managerAccounts = () => query("SELECT id,name,username FROM account WHERE role IN ('admin','manager') ORDER BY name,username");
+const canReviewAsset = (change,user) => change.recipient_review != null
+  ? change.recipient_review === user.id
+  : hasPermission(user,'asset_review') && (JSON.parse(change.draft).forwardRecipient ? change.reviewer === user.id : change.open_review === 1 ||
+    (hasPermission({id:change.reviewer,role:change.reviewer_role},'asset_review') ? change.reviewer === user.id : user.role === 'admin'));
+const managerAccounts = () => query("SELECT id,name,username FROM account WHERE archived IS NULL AND role IN ('admin','manager') ORDER BY name,username");
 const currentHolder = id => db.prepare('SELECT id,recipient,recipient_user FROM handover WHERE asset=? AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1').get(id);
+const mergeableAssets = `SELECT a.id,a.quantity,a.latest_issue,a.latest_issue_at,COALESCE(a.catalog_code,a.code) AS code,a.manager_id,a.keeper,a.status,a.stock_item,
+    COALESCE(h.recipient,'') AS recipient,h.recipient_user
+  FROM asset a LEFT JOIN handover h ON h.id=(SELECT id FROM handover WHERE asset=a.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1)
+  WHERE a.archived IS NULL
+    AND NOT EXISTS (SELECT 1 FROM handover WHERE asset=a.id AND confirmed IS NULL AND cancelled IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM asset_change WHERE asset=a.id AND decision IS NULL)`;
+
+function mergeAssetAllocations(id) {
+  const source = db.prepare(`${mergeableAssets} AND a.id=?`).get(id);
+  if (!source) return id;
+  const matches = query(`SELECT * FROM (${mergeableAssets})
+    WHERE code=? COLLATE NOCASE AND manager_id IS ? AND (? IS NOT NULL OR keeper IS ?)
+    AND status IS ? AND stock_item IS ? AND recipient_user IS ?
+    AND (? IS NOT NULL OR recipient=?) ORDER BY id`,
+    source.code,source.manager_id,source.manager_id,source.keeper,source.status,source.stock_item,
+    source.recipient_user,source.recipient_user,source.recipient);
+  if (matches.length < 2) return id;
+  const canonical = matches[0].id;
+  const latest = matches.reduce((current,row) => (row.latest_issue_at || '') >= (current.latest_issue_at || '') ? row : current);
+  const moveLots = db.prepare(`INSERT INTO asset_stock(asset,lot,quantity)
+    SELECT ?,lot,quantity FROM asset_stock WHERE asset=?
+    ON CONFLICT(asset,lot) DO UPDATE SET quantity=asset_stock.quantity+excluded.quantity`);
+  for (const duplicate of matches.slice(1)) {
+    moveLots.run(canonical,duplicate.id);
+    db.prepare('DELETE FROM asset_stock WHERE asset=?').run(duplicate.id);
+    db.prepare('UPDATE asset SET archived=CURRENT_TIMESTAMP WHERE id=?').run(duplicate.id);
+  }
+  db.prepare('UPDATE asset SET quantity=?,latest_issue=?,latest_issue_at=? WHERE id=?').run(matches.reduce((total,row) => total+row.quantity,0),latest.latest_issue ?? latest.quantity,latest.latest_issue_at,canonical);
+  return canonical;
+}
+
+db.exec('BEGIN IMMEDIATE');
+try {
+  db.exec(`CREATE TABLE IF NOT EXISTS equipment_issue (
+    asset INTEGER NOT NULL REFERENCES asset(id), stock_item INTEGER NOT NULL REFERENCES medicine(id),
+    holder INTEGER REFERENCES account(id), quantity INTEGER NOT NULL CHECK(quantity>0)
+  ); CREATE INDEX IF NOT EXISTS equipment_issue_asset ON equipment_issue(asset)`);
+  db.exec(`UPDATE asset SET issued_total=(SELECT COALESCE(SUM(quantity),0) FROM asset_stock WHERE asset=asset.id)
+    WHERE issued_total IS NULL AND stock_item IN (SELECT id FROM medicine WHERE stock_kind='equipment')`);
+  db.exec(`INSERT INTO equipment_issue(asset,stock_item,holder,quantity)
+    SELECT a.id,a.stock_item,(SELECT recipient_user FROM handover WHERE asset=a.id AND cancelled IS NULL
+      AND recipient_user IS NOT NULL ORDER BY id LIMIT 1),a.issued_total
+    FROM asset a WHERE a.issued_total>0 AND a.stock_item IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM equipment_issue WHERE asset=a.id)`);
+  db.exec(`UPDATE asset AS a SET (latest_issue,latest_issue_at) = (
+      SELECT COALESCE(json_extract(c.draft,'$.additional'),json_extract(c.draft,'$.quantity')),c.decided
+      FROM asset_change c JOIN asset issued ON issued.id=c.asset
+      WHERE c.decision='approve' AND (c.action='create' OR json_extract(c.draft,'$.additional') IS NOT NULL)
+        AND (issued.id=a.id OR (issued.archived IS NOT NULL AND issued.stock_item=a.stock_item
+          AND issued.manager_id IS a.manager_id AND issued.status IS a.status
+          AND COALESCE(issued.catalog_code,issued.code)=COALESCE(a.catalog_code,a.code) COLLATE NOCASE
+          AND NOT EXISTS (SELECT 1 FROM asset_stock WHERE asset=issued.id)
+          AND (SELECT recipient_user FROM handover WHERE asset=issued.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1)
+           IS (SELECT recipient_user FROM handover WHERE asset=a.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1)))
+      ORDER BY c.decided DESC,c.id DESC LIMIT 1
+    ) WHERE a.latest_issue IS NULL AND a.archived IS NULL AND a.stock_item IN (SELECT id FROM medicine WHERE stock_kind='equipment')`);
+  for (const {id} of query(`SELECT a.id FROM asset a WHERE a.archived IS NULL AND EXISTS (
+    SELECT 1 FROM asset b WHERE b.id<>a.id AND b.archived IS NULL
+      AND COALESCE(b.catalog_code,b.code)=COALESCE(a.catalog_code,a.code) COLLATE NOCASE)`)) mergeAssetAllocations(id);
+  db.exec('COMMIT');
+} catch (error) {
+  db.exec('ROLLBACK');
+  throw error;
+}
+
 function canSeeAsset(id,user) {
   if (manages(user)) return true;
   return currentHolder(id)?.recipient_user === user.id || Boolean(db.prepare('SELECT 1 FROM handover WHERE asset=? AND recipient_user=? AND (self_service=1 OR approved_by IS NOT NULL) AND confirmed IS NULL AND cancelled IS NULL').get(id,user.id));
@@ -1004,12 +1144,37 @@ const assetFilters = (params,prefix = '') => Object.fromEntries(assetFilterKeys.
   return [key,key === 'q' || value.startsWith('v:') ? value : ''];
 }));
 
+function equipmentLookup(params,filters) {
+  const term = normalize(filters.q);
+  if (!term) return '';
+  const path = `${root}assets`;
+  const section = 'tim-thiet-bi-trong-kho';
+  const items = query(`SELECT m.id,m.code,m.name,m.manager,m.category,m.unit,
+    COALESCE(SUM(CASE WHEN l.expiry='' OR l.expiry>=? THEN l.stock ELSE 0 END),0) AS available
+    FROM medicine m LEFT JOIN lot l ON l.medicine=m.id
+    WHERE m.archived IS NULL AND m.stock_kind='equipment'
+    GROUP BY m.id ORDER BY m.name COLLATE NOCASE,m.code`,today())
+    .filter(item => [item.code,item.name,item.manager,item.category].some(value => normalize(value || '').includes(term)));
+  const pages = Math.max(1,Math.ceil(items.length/12));
+  const page = Math.min(pages,Math.max(1,Number.parseInt(params.get('stock_page'),10) || 1));
+  const pageLink = (number,label) => `<a href="${path}?${esc(new URLSearchParams({...filters,stock_page:number}))}#${section}">${label}</a>`;
+  const rows = items.slice((page-1)*12,page*12).map(item => {
+    const href = esc(new URLSearchParams({...filters,edit:'add',stock_item:item.id}));
+    return [esc(item.code),esc(item.name),esc(item.category || '—'),esc(item.manager || '—'),
+      `${item.available} ${esc(item.unit || '')}`,`<a class="button" href="${path}?${href}#yeu-cau-cap-tai-san">Chọn để cấp</a>`];
+  });
+  return `<section id="${section}"><h2>Thiết bị / vật tư trong kho</h2>
+    ${table(['Mã hàng','Tên thiết bị / vật tư','Nhóm','Người quản lý','Tồn khả dụng','Thao tác'],rows,'Không tìm thấy thiết bị hoặc vật tư phù hợp.')}
+    ${pages > 1 ? `<div class="pagination catalog-pagination">${page > 1 ? pageLink(page-1,'Trang trước') : ''}<span>Trang ${page} / ${pages}</span>${page < pages ? pageLink(page+1,'Trang sau') : ''}</div>` : ''}</section>`;
+}
+
 function assetsPage(params,user,formState) {
   if (user.role === 'admin' && params.has('history')) return assetHistoryPage(params);
   const edit = params.get('edit');
   const filters = assetFilters(params);
+  if (!params.has('q')) filters.q = (params.get('stock_q') || '').slice(0,250).trim();
   const links = values => `${root}assets?${esc(new URLSearchParams({...filters,...values}))}`;
-  const assets = query(`SELECT asset.*,COALESCE(asset.catalog_code,asset.code) AS display_code,linked.code AS linked_code,matching.code AS matching_code,
+  const assets = query(`SELECT asset.*,COALESCE(asset.catalog_code,asset.code) AS display_code,linked.code AS linked_code,linked.stock_kind AS linked_kind,matching.code AS matching_code,
     pending.id AS pending_id,pending.recipient AS pending_recipient,(pending.self_service=1 OR pending.approved_by IS NOT NULL) AS pending_ready,pending.recipient_user AS pending_user,
     (SELECT recipient FROM handover WHERE asset=asset.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1) AS holder,
     (SELECT recipient_user FROM handover WHERE asset=asset.id AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1) AS holder_id
@@ -1019,17 +1184,41 @@ function assetsPage(params,user,formState) {
     WHERE asset.archived IS NULL ORDER BY asset.name,display_code,asset.id`).filter(a => manages(user) || a.holder_id === user.id || (a.pending_ready && a.pending_user === user.id));
   const stockLabel = asset => asset.linked_code ? `Đã cấp từ kho · ${asset.linked_code}` : asset.matching_code ? `Chưa cấp từ kho · ${asset.matching_code}` : '—';
   const accounts = managerAccounts();
-  const holders = manages(user) || assets.some(asset => asset.holder_id === user.id) ? query('SELECT id,name,username FROM account ORDER BY name,username') : [];
+  const holders = manages(user) || assets.some(asset => asset.holder_id === user.id) ? query('SELECT id,name,username FROM account WHERE archived IS NULL ORDER BY name,username') : [];
   const holderOptions = (current,legacy,choices = holders) => option('none','Chưa bàn giao',current === 'none')+
     (legacy ? option('keep',legacy,current === 'keep') : '')+choices.map(a => option(a.id,`${a.name} (${a.username})`,String(current) === String(a.id))).join('');
   const accountOptions = current => option('','Chọn tài khoản quản lý')+accounts.map(a => option(a.id,`${a.name} (${a.username})`,String(current) === String(a.id))).join('');
-  const changes = query(`SELECT change.*,COALESCE(asset.catalog_code,asset.code) AS original_code,asset.name AS original_name,asset.quantity AS original_quantity,asset.keeper AS original_keeper,asset.status AS original_status, requester.name AS requester_name,reviewer.name AS reviewer_name,reviewer.role AS reviewer_role,
-    (SELECT recipient FROM handover WHERE handover.asset=change.asset AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1) AS original_holder
-    FROM asset_change change LEFT JOIN asset ON asset.id=change.asset JOIN account requester ON requester.id=change.requester
-    LEFT JOIN account reviewer ON reviewer.id=change.reviewer WHERE decision IS NULL ORDER BY change.id`).filter(change => manages(user) || (change.requester === user.id && (change.action === 'create' || assets.some(a => a.id === change.asset))));
-  const pendingByAsset = new Map(changes.map(c => [c.asset,c]));
   const draft = formState?.data;
   const adding = edit === 'add' && hasPermission(user,'asset_add');
+  const assetHeaders = ['Mã','Tên tài sản','Số lượng','Người quản lý','Người đang giữ','Tình trạng','Thao tác'];
+  if (adding) {
+    const id = 'asset-add-form';
+    const itemId = params.get('stock_item');
+    const selectedStock = itemId && /^\d+$/.test(itemId) ? db.prepare("SELECT code,name FROM medicine WHERE id=? AND archived IS NULL AND stock_kind='equipment'").get(itemId) : null;
+    const defaults = {code:selectedStock?.code,name:selectedStock?.name};
+    const input = (label,name,type = 'text',required = true,attributes = '') => `<input form="${id}" aria-label="${label}" name="${name}" type="${type}" placeholder="${label}" value="${esc(draft?.get(name) ?? defaults[name] ?? '')}" ${type === 'number' ? 'min="1" max="1000000000" step="1"' : 'maxlength="250"'} ${required ? 'required' : ''} ${attributes}>`;
+    const dropdown = (label,name,options,required = true) => `<select form="${id}" aria-label="${label}" name="${name}" ${required ? 'required' : ''}>${options}</select>`;
+    const personPicker = (label,name,options,searchable = true) => searchable ? `<div class="asset-person-picker" data-person-picker>
+      <input type="search" aria-label="Tìm ${label.toLowerCase()}" placeholder="Tìm theo tên hoặc tài khoản" autocomplete="off" data-person-search>
+      ${dropdown(label,name,options,false)}<small data-person-empty role="status" hidden>Không tìm thấy người phù hợp.</small>
+    </div>` : dropdown(label,name,options,false);
+    const filterFields = Object.entries(filters).map(([key,value]) => hidden(`filter_${key}`,value)).join('');
+    const statusOptions = statuses.map(s => option(s,s,s === (draft?.get('status') || 'Đang sử dụng'))).join('');
+    const stockCodes = manages(user) ? query('SELECT code,name FROM medicine WHERE archived IS NULL ORDER BY code') : [];
+    const codeList = stockCodes.length ? `<datalist id="asset-stock-codes">${stockCodes.map(item => `<option value="${esc(item.code)}" data-name="${esc(item.name)}">${esc(item.name)}</option>`).join('')}</datalist>` : '';
+    const lookup = manages(user) ? 'list="asset-stock-codes"' : `data-lookup-url="${root}asset-stock-name"`;
+    const addAssetRow = [input('Mã tài sản','code','text',true,`id="asset-stock-code" ${lookup} autocomplete="off"`)+codeList,input('Tên tài sản','name','text',false,'id="asset-stock-name"'),input('Số lượng','quantity','number'),
+      personPicker('Người quản lý','manager_id',option('','Gửi tất cả quản lý',!draft?.get('manager_id'))+accounts.map(a => option(a.id,`${a.name} (${a.username})`,String(a.id) === draft?.get('manager_id'))).join('')),
+      personPicker('Người đang giữ','holder_id',option('','Chọn người đang giữ')+holderOptions(draft?.get('holder_id') || (manages(user) ? '' : user.id),'',manages(user) ? holders : [user]),manages(user)),
+      dropdown('Tình trạng','status',statusOptions),`<form id="${id}" method="post" action="${root}assets">${filterFields}${input('Ghi chú','note','text',false)}<div class="row-actions"><button>Gửi yêu cầu lưu</button><a href="${links({})}">Hủy</a></div></form>`];
+    return `<p><a class="back" href="${links({})}">Quay lại Tài sản</a></p>
+      <section id="yeu-cau-cap-tai-san"><h1>Yêu cầu cấp tài sản</h1>${table(assetHeaders,[addAssetRow],'','assets-table')}</section>`;
+  }
+  const changes = query(`SELECT change.*,json_extract(change.draft,'$.claimManager') AS open_review,json_extract(change.draft,'$.recipientReview') AS recipient_review,COALESCE(asset.catalog_code,asset.code) AS original_code,asset.name AS original_name,asset.quantity AS original_quantity,asset.keeper AS original_keeper,asset.status AS original_status, requester.name AS requester_name,reviewer.name AS reviewer_name,reviewer.role AS reviewer_role,
+    (SELECT recipient FROM handover WHERE handover.asset=change.asset AND confirmed IS NOT NULL ORDER BY id DESC LIMIT 1) AS original_holder
+    FROM asset_change change LEFT JOIN asset ON asset.id=change.asset JOIN account requester ON requester.id=change.requester
+    LEFT JOIN account reviewer ON reviewer.id=change.reviewer AND reviewer.archived IS NULL WHERE decision IS NULL ORDER BY change.id`).filter(change => manages(user) || change.recipient_review === user.id || (change.requester === user.id && (change.action === 'create' || assets.some(a => a.id === change.asset))));
+  const pendingByAsset = new Map(changes.map(c => [c.asset,c]));
   const a = assets.find(item => String(item.id) === edit) || {};
   if (a.id) {
     const history = query(`SELECT handover.*, approver.name AS approver FROM handover LEFT JOIN account approver ON approver.id=handover.approved_by WHERE asset=? ORDER BY handover.id DESC`,a.id).filter(h => manages(user) || h.recipient_user === user.id);
@@ -1045,18 +1234,19 @@ function assetsPage(params,user,formState) {
     else if (a.status !== 'Đã thanh lý' && (manages(user) || a.holder_id !== user.id)) {
       workflow = a.status === 'Trong kho' && !a.holder && hasPermission(user,'asset_add') ? form('request',hidden('id',a.id)+field('Ghi chú','note','text','',false),'Đăng ký nhận tài sản') : '';
       if (hasPermission(user,'asset_handover')) {
-        const recipients = query('SELECT id,name,username FROM account ORDER BY name,username');
+        const recipients = query('SELECT id,name,username FROM account WHERE archived IS NULL ORDER BY name,username');
         workflow += `<details><summary>Bàn giao trực tiếp</summary>${form('handover',hidden('id',a.id)+select('Tài khoản người nhận','recipient_user',recipients.map(r => option(r.id,`${r.name} (${r.username})`)).join(''))+field('Ghi chú','note','text','',false),'Tạo phiếu bàn giao')}</details>`;
       }
     } else workflow = `<p>${a.status === 'Đã thanh lý' ? 'Tài sản đã thanh lý.' : 'Bạn đang giữ tài sản này.'}</p>`;
     return `<p><a class="back" href="${root}assets">Quay lại danh sách tài sản</a></p><h1>${esc(a.name)}</h1><p>${esc(a.display_code)} · Người quản lý ${esc(a.keeper || 'chưa thiết lập')} · Người đang giữ ${esc(a.holder || 'chưa bàn giao')}</p>
       <section><h2>Bàn giao tài sản</h2>${workflow}</section>
-      <section><h2>Số lượng ${a.quantity}</h2><p>${esc(stockLabel(a))}</p><a href="${links({row:a.id})}">Sửa trong danh sách</a></section>
+      <section><h2>Số lượng ${a.linked_kind === 'equipment' ? (a.latest_issue ?? a.quantity) : a.quantity}</h2><p>${esc(stockLabel(a))}</p><a href="${links({row:a.id})}">Sửa trong danh sách</a></section>
       ${user.role === 'admin' ? `<p><a href="${root}assets?history=1">Lịch sử tài sản</a></p>` : ''}`;
   }
   const dropdown = (key,label,values,emptyLabel = 'Chưa gán') => `<label>${label}<select name="${key}">${option('','Tất cả')}${values.map(value => option(`v:${value}`,value || emptyLabel,filters[key] === `v:${value}`)).join('')}</select></label>`;
   const unique = values => [...new Set(values)].sort((x,y) => x.localeCompare(y,'vi'));
-  const filtered = assets.filter(item => matchesDrug({code:item.display_code,name:item.name},normalize(filters.q)) && (!filters.manager || filters.manager === `v:${item.keeper || ''}`) &&
+  const term = normalize(filters.q);
+  const filtered = assets.filter(item => (matchesDrug({code:item.display_code,name:item.name},term) || [item.keeper,item.holder].some(value => normalize(value || '').includes(term))) && (!filters.manager || filters.manager === `v:${item.keeper || ''}`) &&
     (!filters.status || filters.status === `v:${item.status}`) && (!filters.holder || filters.holder === `v:${item.holder || ''}`));
   const rows = filtered.map(item => {
     const waiting = pendingByAsset.get(item.id);
@@ -1089,32 +1279,18 @@ function assetsPage(params,user,formState) {
     const mobileReplenish = canShowReplenish ? mobileQuantityAction('assetReplenish','Cấp thêm','additional',replenishFields,replenishQuantity) : '';
     const codeCell = `<div class="asset-mobile-heading"><details class="asset-mobile-toggle" ${editing ? 'open' : ''}><summary>Mã ${esc(item.display_code)}</summary></details>${mobileReplenish}</div><span class="asset-code-value">${codeValue}</span>`;
     return [codeCell,editable && editing ? inputs('Tên tài sản','name',item.name) : `<a href="${root}assets?edit=${item.id}">${esc(item.name)}</a>`,
-      editable ? inputs('Số lượng','quantity',item.quantity,'number') : item.quantity,
+      editable ? inputs('Số lượng','quantity',item.linked_kind === 'equipment' ? (item.latest_issue ?? item.quantity) : item.quantity,'number') : item.linked_kind === 'equipment' ? (item.latest_issue ?? item.quantity) : item.quantity,
       editable ? selector('Người quản lý','manager_id',(!item.manager_id ? option('legacy',item.keeper || 'Chưa gán',value('manager_id','legacy') === 'legacy') : !accounts.some(account => account.id === item.manager_id) ? option(item.manager_id,item.keeper,String(value('manager_id',item.manager_id)) === String(item.manager_id)) : '')+accountOptions(value('manager_id',item.manager_id))) : esc(item.keeper || '—'),
       holder,editable ? selector('Tình trạng','status',statuses.map(s => option(s,s,s === value('status',item.status))).join('')) : esc(item.status),action];
   });
-  if (adding) {
-    const id = 'asset-add-form';
-    const input = (label,name,type = 'text',required = true,attributes = '') => `<input form="${id}" aria-label="${label}" name="${name}" type="${type}" placeholder="${label}" value="${esc(draft?.get(name) || '')}" ${type === 'number' ? 'min="1" max="1000000000" step="1"' : 'maxlength="250"'} ${required ? 'required' : ''} ${attributes}>`;
-    const dropdown = (label,name,options,required = true) => `<select form="${id}" aria-label="${label}" name="${name}" ${required ? 'required' : ''}>${options}</select>`;
-    const filterFields = Object.entries(filters).map(([key,value]) => hidden(`filter_${key}`,value)).join('');
-    const statusOptions = statuses.map(s => option(s,s,s === (draft?.get('status') || 'Đang sử dụng'))).join('');
-    const stockCodes = manages(user) ? query('SELECT code,name FROM medicine WHERE archived IS NULL ORDER BY code') : [];
-    const codeList = stockCodes.length ? `<datalist id="asset-stock-codes">${stockCodes.map(item => `<option value="${esc(item.code)}" data-name="${esc(item.name)}">${esc(item.name)}</option>`).join('')}</datalist>` : '';
-    const lookup = manages(user) ? 'list="asset-stock-codes"' : `data-lookup-url="${root}asset-stock-name"`;
-    rows.push([input('Mã tài sản','code','text',true,`id="asset-stock-code" ${lookup} autocomplete="off"`)+codeList,input('Tên tài sản','name','text',false,'id="asset-stock-name"'),input('Số lượng','quantity','number'),
-      dropdown('Người quản lý','manager_id',accountOptions(draft?.get('manager_id') || (manages(user) ? user.id : ''))),
-      dropdown('Người đang giữ','holder_id',option('','Chọn người đang giữ')+holderOptions(draft?.get('holder_id') || (manages(user) ? '' : user.id),'',manages(user) ? holders : [user]),false),
-      dropdown('Tình trạng','status',statusOptions),`<form id="${id}" method="post" action="${root}assets">${filterFields}${input('Ghi chú','note','text',false)}<div class="row-actions"><button>Gửi yêu cầu lưu</button><a href="${links({})}">Hủy</a></div></form>`]);
-  }
   const reviews = changes.map(change => {
     const proposed = JSON.parse(change.draft);
-    const buttons = hasPermission(user,'asset_review') && canReviewAsset(change,user) ? `<form method="post" action="${root}assetReview">${hidden('change',change.id)}<div class="row-actions"><button name="decision" value="approve">Xác nhận</button><button name="decision" value="reject">Từ chối</button></div></form>${change.asset ? `<a href="${root}assets?edit=${change.asset}">Chi tiết tài sản</a>` : ''}` : '—';
+    const buttons = canReviewAsset(change,user) ? `<form method="post" action="${root}assetReview">${hidden('change',change.id)}<div class="row-actions"><button name="decision" value="approve">${change.recipient_review ? 'Xác nhận đã nhận' : 'Xác nhận'}</button>${!change.open_review || user.role === 'admin' ? '<button name="decision" value="reject">Từ chối</button>' : ''}</div></form>${change.asset ? `<a href="${root}assets?edit=${change.asset}">Chi tiết tài sản</a>` : ''}` : '—';
     const previous = change.asset ? `${change.original_code} · ${change.original_name} · SL ${change.original_quantity} · Quản lý: ${change.original_keeper || 'Chưa gán'} · Giữ: ${change.original_holder || 'Chưa bàn giao'} · ${change.original_status}` : '—';
     const holder = proposed.holder ? proposed.holder.name || 'Chưa bàn giao' : change.original_holder || 'Chưa bàn giao';
     const next = change.action === 'remove' ? 'Xóa khỏi danh sách' : `${proposed.code} · ${proposed.name} · SL ${proposed.quantity} · Quản lý: ${proposed.keeper || 'Chưa gán'} · Giữ: ${holder} · ${proposed.status}`;
     const label = proposed.additional ? `Cấp thêm ${proposed.additional}` : change.action === 'create' && proposed.stockItem != null ? 'Cấp từ kho' : assetDraftLabels[change.action];
-    return [label,esc(next),esc(change.requester_name),esc(isManagerRole(change.reviewer_role) ? change.reviewer_name : 'Quản trị'),change.asset ? `Chờ xác nhận<br><small>Hiện tại: ${esc(previous)}</small>` : 'Chờ xác nhận',buttons];
+    return [label,esc(next),esc(change.open_review ? 'Tất cả quản lý có quyền duyệt' : change.recipient_review || isManagerRole(change.reviewer_role) ? change.reviewer_name : 'Quản trị'),change.asset ? `Chờ xác nhận<br><small>Hiện tại: ${esc(previous)}</small>` : 'Chờ xác nhận',buttons];
   });
   const handovers = query(`SELECT handover.*,COALESCE(asset.catalog_code,asset.code) AS code,asset.name,asset.quantity,requester.name AS requester_name
     FROM handover JOIN asset ON asset.id=handover.asset LEFT JOIN account requester ON requester.id=handover.requested_by
@@ -1128,10 +1304,13 @@ function assetsPage(params,user,formState) {
       if (manages(user) || (row.recipient_user === user.id && !row.approved_by)) actions.push(form('cancel',ids,'Hủy phiếu'));
       return [row.self_service ? 'Yêu cầu nhận' : 'Bàn giao',`${esc(row.code)} · ${esc(row.name)} · SL ${row.quantity}`,esc(row.requester_name || '—'),esc(row.recipient),ready ? 'Chờ người nhận xác nhận' : 'Cần bàn giao lại',actions.length ? `<div class="row-actions">${actions.join('')}</div>` : '—'];
     });
-  return `<div class="heading"><h1>Tài sản</h1><div class="row-actions">${user.role === 'admin' ? `<a class="button" href="${root}assets?history=1">Lịch sử tài sản</a>` : ''}${!adding && hasPermission(user,'asset_add') ? `<a class="button icon-action" href="${links({edit:'add'})}#asset-add-form">${icon('add')}<span>Thêm tài sản</span></a>` : ''}</div></div>
-  <section><h2>Danh sách tài sản</h2>${mobileSearch(root+'assets','Tìm theo mã hoặc tên',filters.q,filters.manager || filters.status || filters.holder)}<form class="filters asset-filters desktop-search" method="get" action="${root}assets">${field('Tìm theo mã hoặc tên','q','search',filters.q,false)}${dropdown('manager','Người quản lý',unique(assets.map(a => a.keeper || '')))}${dropdown('status','Tình trạng',statuses)}${dropdown('holder','Người đang giữ',unique(assets.map(a => a.holder || '')),'Chưa bàn giao')}<button>Lọc</button><a href="${root}assets">Xóa bộ lọc</a></form>
-  ${table(['Mã','Tên tài sản','Số lượng','Người quản lý','Người đang giữ','Tình trạng','Thao tác'],rows,'Không có tài sản phù hợp.','assets-table')}</section>
-  <section id="yeu-cau-tai-san"><h2>Yêu cầu tài sản</h2>${table(['Loại yêu cầu','Tài sản / đề xuất','Người gửi','Người xử lý','Trạng thái','Thao tác'],[...reviews,...handovers],'Chưa có yêu cầu chờ xử lý.')}</section>`;
+  const equipment = hasPermission(user,'asset_add') ? equipmentLookup(params,filters) : '';
+  const searchLabel = 'Tìm theo mã, tên hoặc người quản lý';
+  return `<div class="heading"><h1>Tài sản</h1><div class="row-actions">${user.role === 'admin' ? `<a class="button" href="${root}assets?history=1">Lịch sử tài sản</a>` : ''}${hasPermission(user,'asset_add') ? `<a class="button icon-action" href="${links({edit:'add'})}#yeu-cau-cap-tai-san">${icon('add')}<span>Thêm tài sản</span></a>` : ''}</div></div>
+  <section id="danh-sach-tai-san"><h2>Danh sách tài sản</h2>${mobileSearch(root+'assets',searchLabel,filters.q,filters.manager || filters.status || filters.holder)}<form class="filters asset-filters desktop-search" method="get" action="${root}assets">${field(searchLabel,'q','search',filters.q,false)}${dropdown('manager','Người quản lý',unique(assets.map(a => a.keeper || '')))}${dropdown('status','Tình trạng',statuses)}${dropdown('holder','Người đang giữ',unique(assets.map(a => a.holder || '')),'Chưa bàn giao')}<button>Tìm</button><a href="${root}assets">Xóa bộ lọc</a></form>
+  ${table(assetHeaders,rows,'Không có tài sản phù hợp.','assets-table')}</section>
+  ${equipment}
+  <section id="yeu-cau-tai-san" data-live-kho aria-live="polite"><h2>Yêu cầu tài sản</h2>${table(['Loại yêu cầu','Tài sản / đề xuất','Người gửi','Người xử lý','Trạng thái','Thao tác'],[...reviews,...handovers],'Chưa có yêu cầu chờ xử lý.')}</section>`;
 }
 
 const stockFilters = ['q','group','filter','manager','page'];
@@ -1139,10 +1318,10 @@ const readStockFilters = data => new URLSearchParams(stockFilters.map(key => [ke
 
 const availableLots = medicine => query(`SELECT lot.id,lot.stock,lot.expiry FROM lot JOIN medicine ON medicine.id=lot.medicine
     WHERE medicine.id=? AND medicine.archived IS NULL AND stock>0 AND (expiry='' OR expiry>=?) ORDER BY expiry='',expiry,lot.id`,medicine,today());
-const matchingStock = code => db.prepare('SELECT id,code,name FROM medicine WHERE code=? AND archived IS NULL').get(code);
+const matchingStock = code => db.prepare('SELECT id,code,name,stock_kind FROM medicine WHERE code=? AND archived IS NULL').get(code);
 const duplicateStandaloneAsset = (code,id) => db.prepare('SELECT 1 FROM asset WHERE COALESCE(catalog_code,code)=? COLLATE NOCASE AND id<>?').get(code,id ?? 0);
 
-function syncAssetStock(assetId,code,quantity,actor) {
+function syncAssetStock(assetId,code,quantity,actor,holder = currentHolder(assetId)?.recipient_user ?? null) {
   const asset = db.prepare('SELECT stock_item FROM asset WHERE id=?').get(assetId);
   const target = matchingStock(code);
   const held = query('SELECT lot,quantity FROM asset_stock WHERE asset=? ORDER BY lot DESC',assetId);
@@ -1178,6 +1357,10 @@ function syncAssetStock(assetId,code,quantity,actor) {
     }
   }
   db.prepare('UPDATE asset SET stock_item=? WHERE id=?').run(target?.id ?? null,assetId);
+  if (target?.stock_kind === 'equipment' && issuing) {
+    db.prepare('UPDATE asset SET issued_total=COALESCE(issued_total,0)+? WHERE id=?').run(issuing,assetId);
+    db.prepare('INSERT INTO equipment_issue(asset,stock_item,holder,quantity) VALUES (?,?,?,?)').run(assetId,target.id,holder,issuing);
+  }
 }
 
 function linkAssetAfterReceipt(stockId,actor) {
@@ -1414,7 +1597,7 @@ function save(action, data, user, token) {
     const account = db.prepare('SELECT password FROM account WHERE id=?').get(user.id);
     if (!matchesPassword(current,account.password)) throw Error('Mật khẩu hiện tại không đúng.');
     if (next !== repeat) throw Error('Hai lần nhập mật khẩu mới chưa khớp.');
-    db.prepare('UPDATE account SET password=? WHERE id=?').run(passwordHash(next),user.id);
+    db.prepare('UPDATE account SET password=? WHERE id=? AND archived IS NULL').run(passwordHash(next),user.id);
     db.prepare('DELETE FROM session WHERE account=? AND token<>?').run(user.id,hash(token));
     db.prepare('DELETE FROM password_request WHERE account=?').run(user.id);
     return 'profile?password=changed';
@@ -1422,11 +1605,11 @@ function save(action, data, user, token) {
   if (action === 'resetPassword') {
     const id = Number(input('id'));
     if (!Number.isSafeInteger(id) || id === user.id) throw Error('Dùng mục Cá nhân để đổi mật khẩu của bạn.');
-    const result = db.prepare('UPDATE account SET password=? WHERE id=?').run(passwordHash(data.get('password') || ''),id);
+    const result = db.prepare('UPDATE account SET password=? WHERE id=? AND archived IS NULL').run(passwordHash(data.get('password') || ''),id);
     if (!result.changes) throw Error('Không tìm thấy tài khoản.');
     db.prepare('DELETE FROM session WHERE account=?').run(id);
     db.prepare('DELETE FROM password_request WHERE account=?').run(id);
-    return 'users?password=reset';
+    return accountListReturn(data,{password:'reset'});
   }
   if (action === 'medicine') {
     const id = input('id',false);
@@ -1536,12 +1719,12 @@ function save(action, data, user, token) {
     const id = input('id');
     const role = input('role');
     if (!Object.hasOwn(roles,role) || Number(id) === user.id) throw Error('Không thể đổi quyền tài khoản này.');
-    if (!db.prepare('UPDATE account SET role=? WHERE id=?').run(role,id).changes) throw Error('Không tìm thấy tài khoản.');
-    return 'users?saved=1';
+    if (!db.prepare('UPDATE account SET role=? WHERE id=? AND archived IS NULL').run(role,id).changes) throw Error('Không tìm thấy tài khoản.');
+    return accountListReturn(data,{saved:'1'});
   }
   if (action === 'permissions') {
     const id = input('id');
-    const account = db.prepare('SELECT role FROM account WHERE id=?').get(id);
+    const account = db.prepare('SELECT role FROM account WHERE id=? AND archived IS NULL').get(id);
     if (!account) throw Error('Không tìm thấy tài khoản.');
     db.prepare('DELETE FROM account_permission WHERE account=?').run(id);
     if (data.get('reset') === '1') db.prepare('DELETE FROM account_permission_custom WHERE account=?').run(id);
@@ -1553,7 +1736,18 @@ function save(action, data, user, token) {
         for (const key of Object.keys(group)) if (requested.has(key) && permissionEligible(account.role,key)) insert.run(id,key);
       }
     }
-    return 'users?saved=1';
+    return accountListReturn(data,{saved:'1'});
+  }
+  if (action === 'deleteAccount') {
+    const id = input('id');
+    if (Number(id) === user.id) throw Error('Bạn không thể xóa tài khoản đang đăng nhập.');
+    if (!db.prepare("UPDATE account SET archived=CURRENT_TIMESTAMP,password='' WHERE id=? AND archived IS NULL").run(id).changes) {
+      throw Error('Tài khoản đã bị xóa hoặc không tồn tại.');
+    }
+    db.prepare('DELETE FROM session WHERE account=?').run(id);
+    db.prepare('DELETE FROM password_request WHERE account=?').run(id);
+    db.prepare('UPDATE handover SET cancelled=CURRENT_TIMESTAMP WHERE recipient_user=? AND confirmed IS NULL AND cancelled IS NULL').run(id);
+    return accountListReturn(data,{accountRemoved:'1'});
   }
   if (['assets','assetRemove','assetReplenish'].includes(action)) {
     const id = input('id',action !== 'assets');
@@ -1577,25 +1771,31 @@ function save(action, data, user, token) {
     } else {
       const status = input('status',Boolean(existing)) || 'Đang sử dụng';
       if (!statuses.includes(status)) throw Error('Tình trạng tài sản không hợp lệ.');
-      const quantity = Number(input('quantity'));
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1e9) throw Error('Số lượng phải là số nguyên từ 1 đến 1 tỷ.');
-      const managerId = input('manager_id',Boolean(existing) || !manages(user)) || String(user.id);
+      const trackedEquipment = existing?.stock_item != null && db.prepare("SELECT 1 FROM medicine WHERE id=? AND stock_kind='equipment'").get(existing.stock_item);
+      const entered = Number(input('quantity'));
+      if (!Number.isInteger(entered) || entered < 1 || entered > 1e9) throw Error('Số lượng phải là số nguyên từ 1 đến 1 tỷ.');
+      const currentIssue = trackedEquipment ? (existing.latest_issue ?? existing.quantity) : null;
+      const quantity = trackedEquipment ? existing.quantity + entered - currentIssue : entered;
+      if (trackedEquipment && entered !== currentIssue) proposed.adjustedIssue = entered;
+      const managerId = input('manager_id',Boolean(existing));
       const account = managerAccounts().find(account => String(account.id) === managerId);
       const keepCurrent = existing && (existing.manager_id == null ? managerId === 'legacy' : String(existing.manager_id) === managerId);
-      if (!account && !keepCurrent) throw Error('Chọn tài khoản người quản lý tài sản.');
+      if (managerId && !account && !keepCurrent) throw Error('Chọn tài khoản người quản lý tài sản.');
       const code = input('code');
       const stock = matchingStock(code);
+      if (trackedEquipment && stock?.id !== existing.stock_item) throw Error('Mã vật tư đã liên kết với kho. Hãy tạo yêu cầu cấp cho mã mới.');
       const name = input('name',false) || (!existing ? stock?.name : '');
       if (!name) throw Error('Nhập tên tài sản.');
       Object.assign(proposed,{code,name,quantity,manager:account?.id ?? existing?.manager_id ?? null,
         keeper:account?.name ?? existing?.keeper ?? '',status,note:existing ? existing.note : input('note',false),stockItem:stock?.id ?? null});
+      if (!existing && !managerId) proposed.claimManager = true;
       const holderInput = input('holder_id',false) || (!existing && !manages(user) ? String(user.id) : '');
       const holder = existing ? currentHolder(existing.id) : null;
       if (!existing && !manages(user) && !['none',String(user.id)].includes(holderInput)) {
         throw Error('Khi thêm tài sản, nhân viên chỉ có thể chọn chính mình làm người giữ.');
       }
       if (holderInput && holderInput !== 'keep') {
-        const next = holderInput === 'none' ? null : db.prepare('SELECT id,name FROM account WHERE id=?').get(holderInput);
+        const next = holderInput === 'none' ? null : db.prepare('SELECT id,name FROM account WHERE id=? AND archived IS NULL').get(holderInput);
         if (holderInput !== 'none' && !next) throw Error('Tài khoản người giữ không tồn tại.');
         if (next ? next.id !== holder?.recipient_user : Boolean(holder?.recipient)) {
           if (next && status === 'Đã thanh lý') throw Error('Tài sản đã thanh lý không thể bàn giao.');
@@ -1614,20 +1814,47 @@ function save(action, data, user, token) {
       const possible = managerAccounts().filter(account => legacyName && [account.name,account.username].some(value => value.normalize().toLowerCase() === legacyName));
       reviewer = existing.manager_id ?? (possible.length === 1 ? possible[0].id : null);
     }
+    const recipient = proposed.holder?.id ?? (proposed.additional ? currentHolder(existing.id)?.recipient_user : null);
+    if (manages(user) && recipient && matchingStock(proposed.code)?.stock_kind === 'equipment') {
+      if (proposed.claimManager) {
+        proposed.manager = user.id;
+        proposed.keeper = user.name;
+        delete proposed.claimManager;
+      }
+      if (proposed.manager && proposed.manager !== user.id && proposed.manager !== recipient) {
+        proposed.forwardRecipient = recipient;
+        reviewer = proposed.manager;
+      } else {
+        proposed.recipientReview = recipient;
+        reviewer = recipient;
+      }
+    }
     db.prepare('INSERT INTO asset_change(asset,action,draft,requester,reviewer) VALUES (?,?,?,?,?)').run(existing?.id ?? null,kind,JSON.stringify(proposed),user.id,reviewer);
     const destination = new URLSearchParams({...assetFilters(data,'filter_'),queued:'1'});
-    if (kind === 'create') destination.set('edit','add');
-    return `assets?${destination}${kind === 'create' ? '#asset-add-form' : ''}`;
+    return `assets?${destination}#yeu-cau-tai-san`;
   }
   if (action === 'assetReview') {
-    const change = db.prepare(`SELECT change.*, reviewer.role AS reviewer_role FROM asset_change change
-      LEFT JOIN account reviewer ON reviewer.id=change.reviewer WHERE change.id=? AND change.decision IS NULL`).get(input('change'));
+    const change = db.prepare(`SELECT change.*,json_extract(change.draft,'$.claimManager') AS open_review,json_extract(change.draft,'$.recipientReview') AS recipient_review,reviewer.role AS reviewer_role FROM asset_change change
+      LEFT JOIN account reviewer ON reviewer.id=change.reviewer AND reviewer.archived IS NULL WHERE change.id=? AND change.decision IS NULL`).get(input('change'));
     if (!change) throw Error('Yêu cầu này đã được xử lý hoặc không còn tồn tại.');
-    if (!hasPermission(user,'asset_review') || !canReviewAsset(change,user)) throw Error('Chỉ người quản lý có quyền duyệt mới có thể xác nhận yêu cầu này.');
+    if (!canReviewAsset(change,user)) throw Error('Tài khoản này không có quyền xác nhận yêu cầu.');
+    const draft = JSON.parse(change.draft);
     const decision = input('decision');
     if (!['approve','reject'].includes(decision)) throw Error('Lựa chọn xác nhận không hợp lệ.');
+    if (decision === 'reject' && change.open_review && user.role !== 'admin') throw Error('Chỉ quản trị viên có thể từ chối yêu cầu gửi chung.');
     if (decision === 'approve') {
-      const draft = JSON.parse(change.draft);
+      if (draft.forwardRecipient) {
+        if (!db.prepare('SELECT 1 FROM account WHERE id=? AND archived IS NULL').get(draft.forwardRecipient)) throw Error('Tài khoản người nhận đã bị xóa.');
+        draft.recipientReview = draft.forwardRecipient;
+        draft.managerApproval = {id:user.id,time:new Date().toISOString()};
+        delete draft.forwardRecipient;
+        db.prepare('UPDATE asset_change SET reviewer=?,draft=? WHERE id=?').run(draft.recipientReview,JSON.stringify(draft),change.id);
+        return 'assets?queued=1#yeu-cau-tai-san';
+      }
+      if (change.open_review) {
+        draft.manager = user.id;
+        draft.keeper = user.name;
+      }
       let assetId = change.asset;
       if (draft.additional) {
         const current = db.prepare(`SELECT quantity,stock_item,status,
@@ -1636,9 +1863,10 @@ function save(action, data, user, token) {
         if (!current || current.assigned !== current.quantity || current.quantity !== draft.quantity-draft.additional || current.stock_item !== draft.stockItem || current.status === 'Đã thanh lý') {
           throw Error('Số lượng hoặc liên kết kho đã thay đổi. Hãy từ chối và gửi lại yêu cầu cấp thêm.');
         }
+        if (change.recipient_review != null && currentHolder(assetId)?.recipient_user !== change.recipient_review) throw Error('Người đang giữ đã thay đổi. Hãy gửi lại yêu cầu cấp thêm.');
       }
       if (change.action !== 'remove') {
-        if (draft.manager != null && !isManagerRole(db.prepare('SELECT role FROM account WHERE id=?').get(draft.manager)?.role)) {
+        if (draft.manager != null && !isManagerRole(db.prepare('SELECT role FROM account WHERE id=? AND archived IS NULL').get(draft.manager)?.role)) {
           throw Error('Tài khoản quản lý đã đổi quyền. Hãy từ chối yêu cầu này và gửi lại với người quản lý mới.');
         }
         const stock = matchingStock(draft.code);
@@ -1654,11 +1882,22 @@ function save(action, data, user, token) {
           db.prepare('UPDATE asset SET catalog_code=?,name=?,keeper=?,status=?,quantity=?,manager_id=? WHERE id=? AND archived IS NULL').run(draft.code,draft.name,draft.keeper,draft.status,draft.quantity,draft.manager,change.asset);
         if (!result.changes) throw Error('Không tìm thấy tài sản đang theo dõi.');
       }
-      if (change.action !== 'remove') syncAssetStock(assetId,draft.code,draft.quantity,user.id);
+      if (change.action !== 'remove') syncAssetStock(assetId,draft.code,draft.quantity,user.id,draft.holder ? draft.holder.id : undefined);
+      if ((change.action === 'create' || draft.additional) && matchingStock(draft.code)?.stock_kind === 'equipment') {
+        db.prepare("UPDATE asset SET latest_issue=?,latest_issue_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?").run(draft.additional ?? draft.quantity,assetId);
+      }
+      if (draft.adjustedIssue != null) db.prepare('UPDATE asset SET latest_issue=? WHERE id=?').run(draft.adjustedIssue,assetId);
       if (draft.holder) {
         if ((currentHolder(assetId)?.id ?? null) !== draft.holder.previous) throw Error('Người đang giữ đã thay đổi. Hãy từ chối yêu cầu này và tạo yêu cầu mới.');
         if (draft.holder.id) {
-          db.prepare('INSERT INTO handover(asset,recipient,note,recipient_user,requested_by,requested,approved_by,approved_at) VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)').run(assetId,draft.holder.name,'Theo yêu cầu cập nhật tài sản.',draft.holder.id,change.requester,change.requested,user.id);
+          if (!db.prepare('SELECT 1 FROM account WHERE id=? AND archived IS NULL').get(draft.holder.id)) throw Error('Tài khoản người nhận đã bị xóa. Hãy từ chối và gửi lại yêu cầu.');
+          const completed = change.recipient_review === user.id ||
+            (matchingStock(draft.code)?.stock_kind === 'equipment' && change.requester === draft.holder.id);
+          db.prepare(`INSERT INTO handover(asset,recipient,note,recipient_user,requested_by,requested,approved_by,approved_at,confirmer,confirmed_by,confirmed)
+            VALUES (?,?,?,?,?,?,?,COALESCE(datetime(?),CURRENT_TIMESTAMP),?,?,CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP END)`)
+            .run(assetId,draft.holder.name,'Theo yêu cầu cập nhật tài sản.',draft.holder.id,change.requester,change.requested,
+              draft.managerApproval?.id ?? (change.recipient_review != null ? change.requester : user.id),draft.managerApproval?.time ?? null,
+              completed ? user.name : null,completed ? user.id : null,completed ? user.id : null);
         } else {
           db.prepare("INSERT INTO handover(asset,recipient,note,requested_by,requested,approved_by,approved_at,confirmer,confirmed_by,confirmed) VALUES (?,'',?,?,?,?,CURRENT_TIMESTAMP,?,?,CURRENT_TIMESTAMP)").run(assetId,'Bỏ người giữ theo yêu cầu cập nhật tài sản.',change.requester,change.requested,user.id,user.name,user.id);
         }
@@ -1666,6 +1905,8 @@ function save(action, data, user, token) {
       if (change.action === 'create') db.prepare('UPDATE asset_change SET asset=?,decision=? WHERE id=?').run(assetId,decision,change.id);
     }
     db.prepare('UPDATE asset_change SET decision=?,decided_by=?,decided=CURRENT_TIMESTAMP WHERE id=?').run(decision,user.id,change.id);
+    const reviewed = db.prepare('SELECT asset FROM asset_change WHERE id=?').get(change.id);
+    if (reviewed.asset) mergeAssetAllocations(reviewed.asset);
     return `assets?reviewed=${decision}#yeu-cau-tai-san`;
   }
   if (['request','handover','confirm','cancel'].includes(action)) {
@@ -1678,7 +1919,7 @@ function save(action, data, user, token) {
       if (asset.status === 'Đã thanh lý') throw Error('Tài sản đã thanh lý.');
       if (action === 'request' && (asset.status !== 'Trong kho' || currentHolder(id)?.recipient)) throw Error('Chỉ có thể tự nhận tài sản đang trong kho và chưa có người giữ.');
       if (db.prepare('SELECT 1 FROM handover WHERE asset=? AND confirmed IS NULL AND cancelled IS NULL').get(id)) throw Error('Tài sản đang có phiếu chờ xác nhận.');
-      const recipient = action === 'request' ? user : db.prepare('SELECT id,name FROM account WHERE id=?').get(input('recipient_user'));
+      const recipient = action === 'request' ? user : db.prepare('SELECT id,name FROM account WHERE id=? AND archived IS NULL').get(input('recipient_user'));
       if (!recipient) throw Error('Không tìm thấy tài khoản người nhận.');
       const approval = action === 'handover' ? user.id : null;
       db.prepare('INSERT INTO handover(asset,recipient,note,recipient_user,requested_by,approved_by,approved_at,self_service) VALUES (?,?,?,?,?,?,CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP END,?)').run(id,recipient.name,input('note',false),recipient.id,user.id,approval,approval,action === 'request' ? 1 : 0);
@@ -1694,11 +1935,16 @@ function save(action, data, user, token) {
         if ((!pending.approved_by && !pending.self_service) || pending.recipient_user !== user.id) throw Error('Chỉ tài khoản người nhận mới có thể xác nhận phiếu này.');
         if (pending.self_service && (asset.status !== 'Trong kho' || currentHolder(id)?.recipient)) throw Error('Tài sản đã thay đổi tình trạng. Hãy hủy yêu cầu hoặc liên hệ người quản lý.');
         db.prepare('UPDATE handover SET confirmer=?,confirmed_by=?,confirmed=CURRENT_TIMESTAMP WHERE id=?').run(user.name,user.id,handover);
+        db.prepare('UPDATE equipment_issue SET holder=? WHERE asset=? AND holder IS NULL').run(user.id,id);
       }
     }
-    if (action === 'confirm' && data.get('return_profile') === '1') return 'profile?received=1#xac-nhan-tai-san';
+    if (action === 'confirm') {
+      mergeAssetAllocations(id);
+      return 'assets?received=1#yeu-cau-tai-san';
+    }
+    const destinationId = action === 'cancel' ? mergeAssetAllocations(id) : id;
     if (data.get('return_assets') === '1') return `assets?${action === 'confirm' ? 'received' : 'saved'}=1#yeu-cau-tai-san`;
-    return `assets?edit=${encodeURIComponent(id)}&saved=1`;
+    return `assets?edit=${encodeURIComponent(destinationId)}&saved=1`;
   }
   if (action === 'completeReceipt') {
     const medicine = input('medicine');
@@ -1769,10 +2015,10 @@ function notificationsFor(user) {
   const add = (key,count,label,path) => counts.push({key,count,label,href:root+path});
   const receipts = db.prepare(`SELECT COUNT(*) AS count FROM handover JOIN asset ON asset.id=handover.asset
     WHERE recipient_user=? AND (self_service=1 OR approved_by IS NOT NULL) AND confirmed IS NULL AND cancelled IS NULL AND asset.archived IS NULL`).get(user.id).count;
-  add('receipts',receipts,'Tài sản chờ bạn xác nhận','profile#xac-nhan-tai-san');
-  if (hasPermission(user,'asset_review')) {
-    const awaiting = query(`SELECT asset_change.reviewer,account.role AS reviewer_role FROM asset_change
-      LEFT JOIN account ON account.id=asset_change.reviewer WHERE asset_change.decision IS NULL`);
+  add('receipts',receipts,'Tài sản chờ bạn xác nhận','assets#yeu-cau-tai-san');
+  {
+    const awaiting = query(`SELECT asset_change.reviewer,asset_change.draft,json_extract(asset_change.draft,'$.claimManager') AS open_review,json_extract(asset_change.draft,'$.recipientReview') AS recipient_review,account.role AS reviewer_role FROM asset_change
+      LEFT JOIN account ON account.id=asset_change.reviewer AND account.archived IS NULL WHERE asset_change.decision IS NULL`);
     add('asset-review',awaiting.filter(row => canReviewAsset(row,user)).length,'Yêu cầu tài sản chờ bạn duyệt','assets#yeu-cau-tai-san');
   }
   if (user.role === 'admin') add('password',db.prepare('SELECT COUNT(*) AS count FROM password_request').get().count,'Yêu cầu đặt lại mật khẩu','users');
@@ -1791,27 +2037,36 @@ function notificationsFor(user) {
   return counts.filter(item => item.count > 0);
 }
 
+function pendingRevision(user) {
+  const all = Number(manages(user));
+  const requests = query("SELECT id,reviewer FROM asset_change WHERE decision IS NULL AND (?=1 OR requester=? OR json_extract(draft,'$.recipientReview')=?) ORDER BY id",all,user.id,user.id);
+  const handovers = query(`SELECT h.id,h.approved_by,h.self_service,a.quantity
+    FROM handover h JOIN asset a ON a.id=h.asset WHERE h.confirmed IS NULL AND h.cancelled IS NULL AND a.archived IS NULL
+    AND (?=1 OR h.recipient_user=? OR h.requested_by=?) ORDER BY h.id`,all,user.id,user.id);
+  return hash(JSON.stringify([requests,handovers]));
+}
+
 function notificationsPage(user) {
   const items = notificationsFor(user);
   const recent = query(`SELECT action,decision,decided FROM asset_change WHERE requester=? AND decided>=datetime('now','-7 days') ORDER BY decided DESC,id DESC LIMIT 20`,user.id);
   const actions = {create:'Thêm tài sản',update:'Sửa tài sản',remove:'Xóa tài sản'};
-  return `<h1>Thông báo</h1><section><h2>Cần xử lý</h2>${items.length ? `<ul class="notification-list">${items.map(item => `<li><a href="${item.href}"><strong>${item.count}</strong> ${item.label}</a></li>`).join('')}</ul>` : '<p class="empty">Chưa có thông báo cần xử lý.</p>'}</section>
-    <section><h2>Kết quả yêu cầu của bạn trong 7 ngày gần đây</h2>${table(['Yêu cầu','Kết quả','Thời gian'],recent.map(row => [actions[row.action],row.decision === 'approve' ? 'Đã duyệt' : 'Đã từ chối',esc(timestamp(row.decided))]),'Chưa có kết quả mới.')}</section>`;
+  return `<h1>Thông báo</h1><section id="thong-bao-can-xu-ly" data-live-kho aria-live="polite"><h2>Cần xử lý</h2>${items.length ? `<ul class="notification-list">${items.map(item => `<li><a href="${item.href}"><strong>${item.count}</strong> ${item.label}</a></li>`).join('')}</ul>` : '<p class="empty">Chưa có thông báo cần xử lý.</p>'}</section>
+    <section id="ket-qua-yeu-cau" data-live-kho aria-live="polite"><h2>Kết quả yêu cầu của bạn trong 7 ngày gần đây</h2>${table(['Yêu cầu','Kết quả','Thời gian'],recent.map(row => [actions[row.action],row.decision === 'approve' ? 'Đã duyệt' : 'Đã từ chối',esc(timestamp(row.decided))]),'Chưa có kết quả mới.')}</section>`;
 }
 
 function render(res, view, url, user, message, status = 200, formState) {
-  const content = view === 'notifications' ? notificationsPage(user) : view === 'login' ? loginPage(url.searchParams) : view === 'assets' ? assetsPage(url.searchParams,user,formState) : view === 'users' ? accountsPage(user) : view === 'profile' ? profilePage(user,formState) : view === 'reports' ? (url.searchParams.has('history') ? stockHistoryPage(url.searchParams) : reportPage(url.searchParams,user)) : medicinePage(url.searchParams,formState,user);
+  const content = view === 'notifications' ? notificationsPage(user) : view === 'login' ? loginPage(url.searchParams) : view === 'assets' ? assetsPage(url.searchParams,user,formState) : view === 'users' ? accountsPage(user,url.searchParams) : view === 'profile' ? profilePage(user,formState) : view === 'reports' ? (url.searchParams.has('history') ? stockHistoryPage(url.searchParams) : reportPage(url.searchParams,user)) : medicinePage(url.searchParams,formState,user);
   const navLink = (path,page,symbol,label) => `<a href="${root}${path}" ${view === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${label}</span></a>`;
   const nav = user ? `<nav aria-label="Phân hệ">${canAccessStock(user) ? navLink('','medicine','stock','Kho thuốc') : ''}${manages(user) ? navLink('reports','reports','report','Báo cáo') : ''}${navLink('assets','assets','asset','Tài sản')}${user.role === 'admin' ? navLink('users','users','users','Tài khoản') : ''}</nav>
     <form class="account-bar" method="post" action="${root}logout"><a href="${root}profile" ${view === 'profile' ? 'aria-current="page"' : ''} title="Cập nhật thông tin cá nhân"><span>${esc(user.name)} · ${roles[user.role]}</span></a><a class="notification-bell" href="${root}notifications" aria-label="Thông báo" data-notifications="${root}notification-status">${icon('bell')}<span class="notification-badge" hidden></span></a><button class="icon-action">${icon('logout')}<span>Đăng xuất</span></button></form>` : '';
   const assetLookup = view === 'assets' && user && url.searchParams.get('edit') === 'add';
   const catalogFilters = view === 'medicine' && canAccessStock(user);
   res.writeHead(status, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'${user ? "; script-src 'self'" : ''}${user ? "; connect-src 'self'" : ''}`});
-  res.end(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quản lý kho | Y Cao Hoa Hồng</title><link rel="stylesheet" href="${root}style.css?v=19">${assetLookup ? `<script defer src="${root}asset-lookup.js"></script>` : ''}${catalogFilters ? `<script defer src="${root}catalog-filters.js?v=2"></script>` : ''}${user ? `<script defer src="${root}notifications.js"></script>` : ''}</head><body><header><div class="shell bar"><a class="brand" href="${root}">${icon('brand')}<span>Y Cao Hoa Hồng</span></a>${nav}</div></header><main class="shell">${message ? `<p class="notice ${status < 400 ? 'success' : 'error'}" role="status">${esc(message)}</p>` : ''}${content}</main></body></html>`);
+  res.end(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quản lý kho | Y Cao Hoa Hồng</title><link rel="stylesheet" href="${root}style.css?v=25">${assetLookup ? `<script defer src="${root}asset-lookup.js?v=3"></script>` : ''}${catalogFilters ? `<script defer src="${root}catalog-filters.js?v=2"></script>` : ''}${user ? `<script defer src="${root}notifications.js?v=3"></script>` : ''}</head><body><header><div class="shell bar"><a class="brand" href="${root}">${icon('brand')}<span>Y Cao Hoa Hồng</span></a>${nav}</div></header><main class="shell">${message ? `<p class="notice ${status < 400 ? 'success' : 'error'}" role="status">${esc(message)}</p>` : ''}${content}</main></body></html>`);
 }
 
 const assetActions = ['assets','assetRemove','assetReplenish','assetReview','request','handover','confirm','cancel'];
-const adminActions = ['users','role','resetPassword','permissions'];
+const adminActions = ['users','role','resetPassword','permissions','deleteAccount'];
 const stockAdminActions = ['adjustStock','completeReceipt','manageHistory'];
 const profileActions = ['profile','password'];
 const stockActions = ['medicine','saveMedicineDetail','receive','issue','issueDrug','quick','archive','restore','catalogColumns','importCatalog','applyCatalog','editExpiry'];
@@ -1824,7 +2079,7 @@ function authenticate(action,data,req,res) {
   if (action === 'forgotPassword') {
     const username = (data.get('username') || '').trim();
     if (!username || username.length > 128) throw Error('Nhập tên đăng nhập hợp lệ.');
-    db.prepare('INSERT OR IGNORE INTO password_request(account) SELECT id FROM account WHERE username=?').run(username);
+    db.prepare('INSERT OR IGNORE INTO password_request(account) SELECT id FROM account WHERE username=? AND archived IS NULL').run(username);
     return redirect(res,`${root}login?forgot=1&submitted=1`);
   }
   if (action === 'logout') {
@@ -1841,7 +2096,7 @@ function authenticate(action,data,req,res) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   const password = data.get('password') || '';
-  const user = db.prepare('SELECT id,role,password FROM account WHERE username=?').get((data.get('username') || '').trim());
+  const user = db.prepare('SELECT id,role,password FROM account WHERE username=? AND archived IS NULL').get((data.get('username') || '').trim());
   if (!matchesPassword(password,user?.password)) throw Error('Tên đăng nhập hoặc mật khẩu không đúng.');
   const token = randomBytes(32).toString('hex');
   const age = 12 * 60 * 60;
@@ -1870,7 +2125,8 @@ const server = http.createServer(async (req,res) => {
       if (!user) { res.writeHead(401,{'Cache-Control':'no-store'}).end(); return; }
       const items = notificationsFor(user);
       const outcome = db.prepare("SELECT id,decided FROM asset_change WHERE requester=? AND decision IS NOT NULL ORDER BY decided DESC,id DESC LIMIT 1").get(user.id);
-      res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}).end(JSON.stringify({items,outcome}));
+      const pending = url.searchParams.get('live') === '1' ? pendingRevision(user) : undefined;
+      res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end(JSON.stringify({items,outcome,pending}));
       return;
     }
     if (url.pathname === `${root}asset-stock-name`) {
@@ -1918,7 +2174,7 @@ const server = http.createServer(async (req,res) => {
     const reviewed = url.searchParams.get('reviewed');
     const passwordNotice = {changed:'Đã đổi mật khẩu.',reset:'Đã đặt lại mật khẩu tài khoản.'};
     const passwordStatus = url.searchParams.get('password');
-    const message = imported || (url.searchParams.has('receiptDraft') ? 'Đã lưu phiếu nhập nháp. Tồn kho chưa thay đổi.' : url.searchParams.has('received') ? 'Đã xác nhận nhận tài sản.' : url.searchParams.has('requested') ? 'Đã gửi yêu cầu nhận tài sản.' : url.searchParams.has('queued') ? 'Đã gửi yêu cầu. Dữ liệu sẽ thay đổi sau khi được xác nhận.' : reviewed === 'approve' ? 'Đã xác nhận và cập nhật tài sản.' : reviewed === 'reject' ? 'Đã từ chối yêu cầu.' : Object.hasOwn(passwordNotice,passwordStatus) ? passwordNotice[passwordStatus] : url.searchParams.has('saved') ? 'Đã lưu dữ liệu.' : '');
+    const message = imported || (url.searchParams.has('receiptDraft') ? 'Đã lưu phiếu nhập nháp. Tồn kho chưa thay đổi.' : url.searchParams.has('received') ? 'Đã xác nhận nhận tài sản.' : url.searchParams.has('requested') ? 'Đã gửi yêu cầu nhận tài sản.' : url.searchParams.has('queued') ? 'Đã gửi yêu cầu. Dữ liệu sẽ thay đổi sau khi được xác nhận.' : reviewed === 'approve' ? 'Đã xác nhận và cập nhật tài sản.' : reviewed === 'reject' ? 'Đã từ chối yêu cầu.' : Object.hasOwn(passwordNotice,passwordStatus) ? passwordNotice[passwordStatus] : url.searchParams.has('accountRemoved') ? 'Đã xóa tài khoản.' : url.searchParams.has('saved') ? 'Đã lưu dữ liệu.' : '');
     render(res,view,url,user,message); return;
   }
   if (req.method !== 'POST' || !url.pathname.startsWith(root) || !allowedActions.has(action)) { res.writeHead(404).end(); return; }
@@ -1951,6 +2207,10 @@ const server = http.createServer(async (req,res) => {
     if (!actor) return redirect(res,`${root}login`);
     if (((adminActions.includes(action) || stockAdminActions.includes(action)) && actor.role !== 'admin') || (stockActions.includes(action) && !canAccessStock(actor))) { res.writeHead(403).end('Không có quyền thực hiện thao tác này.'); return; }
     if (requiredPermissions(action,data).some(key => !hasPermission(actor,key))) { res.writeHead(403).end('Tài khoản không có quyền thực hiện thao tác này.'); return; }
+    if (['role','permissions','resetPassword','deleteAccount'].includes(action)) {
+      url.search = new URLSearchParams({q:accountSearch(data),page:accountPageNumber(data)});
+      if (action === 'deleteAccount') url.searchParams.set('remove_account',data.get('id') || '');
+    }
     if (action === 'assets' || action === 'assetRemove' || action === 'assetReplenish') {
       url.search = new URLSearchParams(assetFilters(data,'filter_')).toString();
       if (data.get('id')) url.searchParams.set('row',data.get('id'));

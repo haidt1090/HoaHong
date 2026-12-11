@@ -58,6 +58,11 @@ tbody tr:hover:not(.expiry-alert){background:#eff7f7}
 .catalog-pagination form{display:flex;align-items:center;gap:6px}
 .catalog-pagination input{width:4.5rem}
 .catalog-pagination button{margin:0}
+.account-role-action button{margin:0;white-space:nowrap}
+.account-role-actions a.danger{background:#ffebe6;color:#922e24}
+.account-role-actions a.danger:hover{background:#f8d8d2}
+.account-remove{max-width:15rem;margin-top:10px}
+.account-remove p{margin:0 0 8px}
 .heading{margin-bottom:18px}
 .heading h1{margin:0}
 .medicine-overview{padding:22px;border-top:4px solid #09626b}
@@ -161,6 +166,17 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
 .catalog-expiry-row>input[type=checkbox]{width:20px;height:20px;min-height:0;margin:2px 0 0;accent-color:var(--accent)}
 .report-totals summary{display:inline-block;background:#09626b;color:white;padding:8px 12px;border-radius:6px;margin-bottom:12px}
 .asset-filters{margin-bottom:14px}
+.asset-person-picker{display:grid;gap:6px;min-width:0;text-align:left}
+.asset-person-picker small{color:var(--muted)}
+.asset-person-current{position:relative;min-height:44px;margin:0;padding:9px 28px 9px 10px;list-style:none;overflow-wrap:anywhere;border:1px solid #a8bfc4;border-radius:8px;background:var(--surface);font-weight:normal}
+.asset-person-current::-webkit-details-marker{display:none}
+.asset-person-current::after{content:'⌄';position:absolute;right:10px}
+.asset-person-picker details[open]>.asset-person-current{margin-bottom:6px}
+.asset-person-panel{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.asset-person-choices{max-height:14rem;overflow:auto;margin-top:6px}
+.asset-person-choices button{display:block;width:100%;margin:0;padding:7px 8px;text-align:left;overflow-wrap:anywhere;background:transparent;color:inherit;font-weight:500}
+.asset-person-choices button:hover,.asset-person-choices button:focus-visible{background:var(--tint)}
+.asset-person-picker [hidden]{display:none}
 .asset-mobile-heading{display:none}
 .asset-row-actions{align-items:flex-start}
 .asset-row-actions>form{display:flex}
@@ -170,8 +186,8 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
 .asset-replenish summary::-webkit-details-marker{display:none}
 .asset-replenish form{margin-top:8px}
 .asset-replenish input{max-width:10rem}
-.asset-filters + .scroll td input[type=number]{max-width:6rem}
-.asset-filters + .scroll td select{min-width:8rem}
+.assets-table td input[type=number]:not(.mobile-quantity-action input){max-width:6rem}
+.assets-table td select{min-width:8rem}
 @media (max-width:1000px){
   .filters{grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr))}
   .inventory-table{overflow:visible}
@@ -259,7 +275,7 @@ input[aria-invalid=true]{border-color:#a33a2b;background:#fff7f5}
   .row-actions button,.row-actions a{min-height:44px;padding-inline:10px;border-radius:8px}
   .row-actions a:not(.button){background:var(--tint);text-decoration:none}
   .row-actions a.danger{background:#ffebe6}
-  .asset-filters + .scroll td select{min-width:0}
+  .assets-table td select{min-width:0}
   .catalog-expiry-row>input[type=checkbox]{width:30px;height:30px;margin-top:0}
   .pagination{justify-content:center}
   .report-table tbody tr{
