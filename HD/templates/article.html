@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "document_controls.html" import document_action, document_date with context %}
 {% set page_title = doc.title %}
 {% macro toc(mobile=false) %}
 <nav class="{{ 'mobile-menu-panel' if mobile else 'document-toc' }}" aria-label="Mục lục tài liệu">
@@ -28,15 +29,35 @@
   {% if doc.category_id %}
   <a href="{{ url_for('library', muc=doc.category_id) }}">{{ doc.category_name }}</a>
   {% endif %}
-  {% if session.get('admin') %}
-  <div class="actions">
-    <a href="{{ url_for('edit', slug=doc.slug) }}">Sửa bài</a>
-    <form method="post" action="{{ url_for('delete', slug=doc.slug) }}" data-confirm="Xóa bài này vĩnh viễn?">
-      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-      <button class="plain danger">Xóa bài</button>
-    </form>
-  </div>
+  {% if doc.status == 'published' %}
+  <span class="hint">Cập nhật {{ document_date(doc.updated_at or doc.created) }}</span>
   {% endif %}
 </div>
+{% if session.get('admin') %}
+  {% if doc.archived_at %}
+  <p class="notice">Bài này đang ở Thùng rác. {% if doc.status == 'published' %}Khôi phục sẽ đưa bài trở lại thư viện công khai.{% endif %}</p>
+  <div class="actions article-actions">
+    {{ document_action('restore', doc, 'Khôi phục', 'button') }}
+    <a href="{{ url_for('manage_documents') }}">Về quản lý bài viết</a>
+  </div>
+  {% else %}
+    {% if doc.status == 'draft' %}
+    <p class="notice"><strong>Bản nháp.</strong>
+      {% if doc.replacement_for %}
+      Khi xuất bản, nội dung này sẽ thay thế <a href="{{ url_for('article', slug=doc.replacement_for) }}">bài đang công khai</a> và giữ nguyên đường dẫn của bài đó.
+      {% else %}
+      Chỉ quản trị viên xem được bản này cho đến khi xuất bản.
+      {% endif %}
+    </p>
+    {% endif %}
+    <div class="actions article-actions">
+      {% if doc.status == 'draft' %}{{ document_action('publish', doc, 'Xuất bản', 'button') }}{% endif %}
+      <a href="{{ url_for('edit', slug=doc.slug) }}">Sửa nội dung</a>
+      <a href="{{ url_for('edit_metadata', slug=doc.slug) }}">Sửa tên và chuyên mục</a>
+      {% if doc.status == 'published' %}<a href="{{ url_for('replace_document', slug=doc.slug) }}">Thay Word hoặc Excel</a>{% endif %}
+      {{ document_action('delete', doc, 'Đưa vào Thùng rác', 'plain danger', 'Đưa bài này vào Thùng rác?') }}
+    </div>
+  {% endif %}
+{% endif %}
 <article>{{ content }}</article>
 {% endblock %}

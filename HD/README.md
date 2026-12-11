@@ -12,7 +12,9 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
-Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc và tìm kiếm. Tài khoản quản trị local dùng tên đăng nhập `admin` và mật khẩu ban đầu `admin` khi khởi tạo cơ sở dữ liệu. Sau khi đăng nhập, chọn **Thêm bài** để soạn trực tiếp hoặc tải Word/Excel. Mở một bài để sửa hoặc xóa. Chọn **Đổi mật khẩu** để đặt mật khẩu mới.
+Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc và tìm kiếm các bài đã xuất bản. Tài khoản quản trị local dùng tên đăng nhập `admin` và mật khẩu ban đầu `admin` khi khởi tạo cơ sở dữ liệu. Chọn **Đổi mật khẩu** để đặt mật khẩu mới.
+
+Soạn bài hoặc tải Word/Excel để lưu bản nháp. Kiểm tra nội dung và chuyên mục trên trang xem trước rồi bấm **Xuất bản**. Để cập nhật một bài đang công khai, dùng **Thay tệp** để xem bản mới trước khi cập nhật vào đường dẫn cũ. **Sửa tên và chuyên mục** chỉ lưu thông tin bài, nên không phải gửi lại nội dung và ảnh. Trong **Quản lý bài viết**, quản trị viên có thể tìm bản nháp hoặc khôi phục bài đã chuyển vào thùng rác.
 
 Mục **Giao diện** cho phép đổi cỡ chữ, chiều rộng và màu của trang. Trình duyệt ghi nhớ lựa chọn. Chế độ màu **Tự động** theo cài đặt sáng/tối của thiết bị.
 
@@ -30,11 +32,22 @@ Dữ liệu và mật khẩu đã băm nằm trong `data/documents.sqlite3`, đ�
 
 ## Docker Compose
 
-Tạo file `.env` ở thư mục này và đặt `HD_ADMIN_PASSWORD` thành mật khẩu riêng để khởi tạo tài khoản `admin`. Sau đó dùng chức năng **Đổi mật khẩu** trên web để cập nhật.
+Tạo file `.env` ở thư mục này và đặt `HD_ADMIN_PASSWORD` thành mật khẩu riêng để khởi tạo tài khoản `admin`. Biến này chỉ dùng khi tạo tài khoản lần đầu. Nếu chuyển cơ sở dữ liệu từ máy local, đăng nhập và đổi mật khẩu trên cơ sở dữ liệu đó. Có thể đặt `HD_SECRET_KEY` thành chuỗi ngẫu nhiên dành riêng cho môi trường này để giữ phiên đăng nhập qua các lần khởi động lại.
 
 ```powershell
 docker compose up --build -d
 docker compose logs -f hd
 ```
 
-Mở cùng địa chỉ local. Dữ liệu trong volume `documents`. Mặc định chỉ mở cổng trên loopback. Khi đưa lên domain, cấu hình reverse proxy HTTPS chuyển nguyên prefix `/hd/` vào dịch vụ và đặt `HD_SECURE_COOKIE=1` trong `.env`. Trang đọc và tra cứu mở công khai. Dùng mật khẩu quản trị để thêm, sửa và xóa bài.
+Mở cùng địa chỉ local. Dữ liệu trong volume `documents`. Mặc định chỉ mở cổng trên loopback. Khi đưa lên domain, cấu hình reverse proxy HTTPS chuyển nguyên prefix `/hd/` vào dịch vụ, giới hạn số lần thử `POST /hd/dang-nhap` theo IP tại proxy và đặt `HD_SECURE_COOKIE=1` trong `.env`.
+
+### Sao lưu dữ liệu
+
+Dùng lệnh sao lưu của SQLite để chụp cơ sở dữ liệu khi ứng dụng đang chạy. Tạo thư mục `data` ở máy chủ trước khi sao chép và dùng tên có ngày giờ cho từng bản.
+
+```text
+docker compose exec -T hd python -c "import sqlite3; source=sqlite3.connect('file:/data/documents.sqlite3?mode=ro',uri=True); backup=sqlite3.connect('/tmp/hd-backup.sqlite3'); source.backup(backup); backup.close(); source.close()"
+docker compose cp hd:/tmp/hd-backup.sqlite3 ./data/hd-backup-YYYY-MM-DD.sqlite3
+```
+
+Bản sao lưu chứa bài viết, trạng thái xuất bản, chuyên mục và mật khẩu đã băm. Giữ bản sao ngoài máy chủ và kiểm tra phục hồi bằng cách chạy một bản local với `HD_DATA` trỏ tới thư mục thử nghiệm có bản sao tên `documents.sqlite3`.

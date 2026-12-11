@@ -9,6 +9,7 @@
     {% endif %}
   </ul>
   {% if session.get('admin') %}
+  <a class="manage-categories" href="{{ url_for('manage_documents') }}"{% if request.endpoint == 'manage_documents' %} aria-current="page"{% endif %}>Quản lý bài viết</a>
   <a class="manage-categories" href="{{ url_for('manage_categories') }}"{% if request.endpoint in ('manage_categories', 'rename_category') %} aria-current="page"{% endif %}>Quản lý chuyên mục</a>
   {% endif %}
 </nav>

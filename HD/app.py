@@ -13,7 +13,7 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 from markupsafe import Markup
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from convert import clean_html, convert, ConversionError
+from convert import clean_html, convert, editor_content, restore_editor_images, ConversionError
 
 app = Flask(__name__, static_url_path="/hd/static")
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
@@ -30,9 +30,10 @@ UNCATEGORIZED_FILTER = "chua-phan-muc"
 UNCATEGORIZED_ID = 0
 UNCATEGORIZED_NAME = "Chưa phân mục"
 DEFAULT_CATEGORIES = {
-    "Sức khỏe": ("dinh dưỡng", "khám bệnh", "chăm sóc bệnh nhân"),
-    "Vật tư": ("dụng cụ y tế", "vật liệu y tế", "thiết bị y tế"),
+    1: ("Sức khỏe", ("dinh dưỡng", "khám bệnh", "chăm sóc bệnh nhân")),
+    2: ("Vật tư", ("dụng cụ y tế", "vật liệu y tế", "thiết bị y tế")),
 }
+PUBLIC_DOCUMENT = "d.status = 'published' AND d.archived_at IS NULL"
 host = os.environ.get("HD_HOST", "127.0.0.1")
 data = Path(os.environ.get("HD_DATA", Path(__file__).parent / "data"))
 data.mkdir(parents=True, exist_ok=True)
@@ -68,18 +69,28 @@ with connect() as con:
         category_id INTEGER REFERENCES categories(id)
     )""")
     columns = {row["name"] for row in con.execute("PRAGMA table_info(documents)")}
-    if "category_id" not in columns:
-        con.execute("ALTER TABLE documents ADD COLUMN category_id INTEGER REFERENCES categories(id)")
+    for column, definition in {
+        "category_id": "INTEGER REFERENCES categories(id)",
+        "status": "TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published'))",
+        "archived_at": "TEXT",
+        "updated_at": "TEXT",
+        "replacement_for": "TEXT REFERENCES documents(slug)",
+        "replacement_revision": "INTEGER",
+        "revision": "INTEGER NOT NULL DEFAULT 0",
+    }.items():
+        if column not in columns:
+            con.execute(f"ALTER TABLE documents ADD COLUMN {column} {definition}")
     if not con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
         con.executemany(
-            "INSERT INTO categories (name, name_key) VALUES (?, ?)",
-            [(name, search_key(name)) for name in DEFAULT_CATEGORIES],
+            "INSERT INTO categories (id, name, name_key) VALUES (?, ?, ?)",
+            [(category_id, name, search_key(name)) for category_id, (name, _) in DEFAULT_CATEGORIES.items()],
         )
     con.execute(
         "INSERT INTO categories (id, name, name_key) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
         (UNCATEGORIZED_ID, UNCATEGORIZED_NAME, search_key(UNCATEGORIZED_NAME)),
     )
-    con.execute("CREATE INDEX IF NOT EXISTS documents_category_idx ON documents (category_id)")
+    con.execute("""CREATE INDEX IF NOT EXISTS documents_visible_category_idx ON documents
+        (category_id) WHERE status = 'published' AND archived_at IS NULL""")
     con.execute("""CREATE TABLE IF NOT EXISTS admin_account (
         username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
         password_version INTEGER NOT NULL DEFAULT 1
@@ -122,8 +133,8 @@ def detect_category(title, plain):
     matches_title = []
     matches_body = []
     for category in get_categories():
-        name = category["name"]
-        phrases = [words(term) for term in (name, *DEFAULT_CATEGORIES.get(name, ()))]
+        initial_name, synonyms = DEFAULT_CATEGORIES.get(category["id"], (category["name"], ()))
+        phrases = [words(term) for term in (category["name"], initial_name, *synonyms)]
         if any(phrase in title_words for phrase in phrases):
             matches_title.append(category["id"])
         if any(phrase in body_words for phrase in phrases):
@@ -162,6 +173,8 @@ def headers(response):
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     )
     response.headers["X-Content-Type-Options"] = "nosniff"
+    if session.get("admin") and response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -174,7 +187,7 @@ def forms():
 
     with connect() as con:
         has_uncategorized = con.execute(
-            "SELECT 1 FROM documents WHERE category_id IS NULL LIMIT 1"
+            f"SELECT 1 FROM documents d WHERE {PUBLIC_DOCUMENT} AND d.category_id IS NULL LIMIT 1"
         ).fetchone() is not None
     return {
         "csrf_token": csrf_token,
@@ -326,11 +339,11 @@ def library():
     query = request.args.get("q", "").strip()[:200]
     category_filter = request.args.get("muc", "")
     category_title = ""
-    condition = ""
-    parameters = ()
+    conditions = [PUBLIC_DOCUMENT]
+    parameters = []
     if category_filter == UNCATEGORIZED_FILTER:
         category_title = get_uncategorized_name()
-        condition = "WHERE d.category_id IS NULL"
+        conditions.append("d.category_id IS NULL")
     elif category_filter:
         category = next(
             (item for item in get_categories() if str(item["id"]) == category_filter), None
@@ -338,18 +351,19 @@ def library():
         if category is None:
             abort(404)
         category_title = category["name"]
-        condition = "WHERE d.category_id = ?"
-        parameters = (category["id"],)
+        conditions.append("d.category_id = ?")
+        parameters.append(category["id"])
+    terms = search_key(query).split()
+    conditions.extend("instr(d.search_text, ?) > 0" for _ in terms)
+    parameters.extend(terms)
     with connect() as con:
         docs = con.execute(
-            f"""SELECT d.slug, d.title, d.kind, d.created, d.search_text, d.category_id,
+            f"""SELECT d.slug, d.title, d.kind, d.created, d.updated_at, d.category_id,
                        c.name AS category_name
                 FROM documents d LEFT JOIN categories c ON c.id = d.category_id
-                {condition} ORDER BY d.created DESC, d.rowid DESC""",
+                WHERE {' AND '.join(conditions)} ORDER BY d.created DESC, d.rowid DESC""",
             parameters,
         ).fetchall()
-    terms = search_key(query).split()
-    docs = [doc for doc in docs if all(term in doc["search_text"] for term in terms)]
     grouped_docs = defaultdict(list)
     for doc in docs:
         grouped_docs[doc["category_id"]].append(doc)
@@ -368,23 +382,60 @@ def library():
 @app.route("/hd/tai-len", methods=["GET", "POST"])
 def upload():
     require_admin()
+    return upload_form()
+
+
+@app.route("/hd/tai-lieu/<slug>/thay-tep", methods=["GET", "POST"])
+def replace_document(slug):
+    require_admin()
+    doc = get_document(slug)
+    if doc["archived_at"] or doc["status"] != "published":
+        abort(404)
+    return upload_form(doc)
+
+
+def new_category_choice():
+    choice = request.args.get("muc", "")
+    if choice in {UNCATEGORIZED_FILTER, "none"}:
+        return "none"
+    if any(str(category["id"]) == choice for category in get_categories()):
+        return choice
+    return "auto"
+
+
+def existing_category_choice(doc):
+    return str(doc["category_id"]) if doc["category_id"] is not None else "none"
+
+
+def require_current_revision(doc):
+    revision = str(doc["revision"])
+    if request.form.get("revision", revision) != revision:
+        abort(409, "Bài đã thay đổi. Hãy tải lại trước khi lưu.")
+
+
+def upload_form(doc=None):
+    initial_title = doc["title"] if doc is not None else ""
+    default_category = existing_category_choice(doc) if doc is not None else new_category_choice()
     if request.method == "GET":
-        return render_template("upload.html", title="", category_choice="auto")
+        return render_template("upload.html", doc=doc, title=initial_title, category_choice=default_category)
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         abort(403)
+    if doc is not None:
+        require_current_revision(doc)
     file = request.files.get("file")
     title = request.form.get("title", "").strip()
-    category_choice = request.form.get("category", "auto")
+    category_choice = request.form.get("category", default_category)
     if not file or not file.filename:
         return render_template(
-            "upload.html", title=title, category_choice=category_choice,
+            "upload.html", doc=doc, title=title, category_choice=category_choice,
             error="Chọn một file Word hoặc Excel.",
         ), 400
     source = Path(file.filename.replace(chr(92), "/"))
-    title = title or source.stem
-    if len(title) > 160:
+    title = title or initial_title or source.stem
+    if not title or len(title) > 160:
         return render_template(
-            "upload.html", title=title, category_choice=category_choice, error="Tiêu đề dài tối đa 160 ký tự."
+            "upload.html", doc=doc, title=title, category_choice=category_choice,
+            error="Nhập tiêu đề tối đa 160 ký tự.",
         ), 400
     kind = source.suffix.lower()
     try:
@@ -392,27 +443,32 @@ def upload():
         category_id = choose_category(category_choice, title, plain)
     except (ConversionError, InvalidCategory) as exc:
         return render_template(
-            "upload.html", title=title, category_choice=category_choice, error=str(exc)
+            "upload.html", doc=doc, title=title, category_choice=category_choice, error=str(exc)
         ), 400
-    slug = insert_document(title, kind[1:].upper(), html, plain, category_id)
+    slug = insert_document(title, kind[1:].upper(), html, plain, category_id, replacement=doc)
     return redirect(url_for("article", slug=slug), 303)
 
 
-def insert_document(title, kind, html, plain, category_id):
+def insert_document(title, kind, html, plain, category_id, replacement=None):
     stem = re.sub(r"[^a-z0-9]+", "-", search_key(title)).strip("-")[:65] or "tai-lieu"
     slug = f"{stem}-{uuid4().hex[:12]}"
+    replacement_for = replacement["slug"] if replacement is not None else None
+    replacement_revision = replacement["revision"] if replacement is not None else None
     with connect() as con:
         con.execute(
-            """INSERT INTO documents (slug, title, kind, html, search_text, category_id)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (slug, title, kind, html, search_key(f"{title} {plain}"), category_id),
+            """INSERT INTO documents
+                   (slug, title, kind, html, search_text, category_id, status,
+                    replacement_for, replacement_revision)
+               VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)""",
+            (slug, title, kind, html, search_key(f"{title} {plain}"), category_id,
+             replacement_for, replacement_revision),
         )
     return slug
 
 
 @app.get("/hd/tai-lieu/<slug>")
 def article(slug):
-    doc = get_document(slug)
+    doc = get_document(slug, public_only=not session.get("admin"))
     soup = BeautifulSoup(doc["html"], "html.parser")
     headings = []
     for i, heading in enumerate(soup.find_all(["h2", "h3", "h4", "h5", "h6"]), 1):
@@ -421,12 +477,13 @@ def article(slug):
     return render_template("article.html", doc=doc, headings=headings, content=Markup(str(soup)))
 
 
-def get_document(slug):
+def get_document(slug, *, public_only=False):
+    visibility = f"AND {PUBLIC_DOCUMENT}" if public_only else ""
     with connect() as con:
         doc = con.execute(
-            """SELECT d.*, c.name AS category_name
-               FROM documents d LEFT JOIN categories c ON c.id = d.category_id
-               WHERE d.slug = ?""",
+            f"""SELECT d.*, c.name AS category_name
+                FROM documents d LEFT JOIN categories c ON c.id = d.category_id
+                WHERE d.slug = ? {visibility}""",
             (slug,),
         ).fetchone()
     if doc is None:
@@ -434,36 +491,55 @@ def get_document(slug):
     return doc
 
 
+def editable_document(slug):
+    doc = get_document(slug)
+    if doc["archived_at"]:
+        abort(404)
+    return doc
+
+
 @app.route("/hd/tai-lieu/<slug>/sua", methods=["GET", "POST"])
 def edit(slug):
     require_admin()
-    doc = get_document(slug)
-    category_choice = str(doc["category_id"]) if doc["category_id"] is not None else "none"
+    doc = editable_document(slug)
+    category_choice = existing_category_choice(doc)
     if request.method == "GET":
         return render_template(
-            "editor.html", doc=doc, title=doc["title"], content=Markup(doc["html"]),
+            "editor.html", doc=doc, title=doc["title"], content=Markup(editor_content(doc["html"], doc["html"])),
             category_choice=category_choice,
         )
+    require_current_revision(doc)
     return save_article(doc, category_choice)
 
 
 @app.route("/hd/soan-bai", methods=["GET", "POST"])
 def create():
     require_admin()
+    category_choice = new_category_choice()
     if request.method == "GET":
-        return render_template("editor.html", doc=None, title="", content="", category_choice="auto")
-    return save_article(None, "auto")
+        return render_template("editor.html", doc=None, title="", content="", category_choice=category_choice)
+    return save_article(None, category_choice)
 
 
 def save_article(doc, default_category):
     title = request.form.get("title", "").strip()
-    html = clean_html(request.form.get("html", ""))
     category_choice = request.form.get("category", default_category)
+    original_html = doc["html"] if doc is not None else None
+    raw = request.form.get("html", "")
+    if original_html is not None:
+        try:
+            raw = restore_editor_images(raw, original_html)
+        except ConversionError as exc:
+            return render_template(
+                "editor.html", doc=doc, title=title, content=Markup(editor_content(original_html, original_html)),
+                category_choice=category_choice, error=str(exc),
+            ), 400
+    html = clean_html(raw)
     soup = BeautifulSoup(html, "html.parser")
     plain = soup.get_text(" ", strip=True)
     if not title or len(title) > 160 or (not plain and not soup.find("img", src=True)):
         return render_template(
-            "editor.html", doc=doc, title=title, content=Markup(html),
+            "editor.html", doc=doc, title=title, content=Markup(editor_content(html, original_html)),
             category_choice=category_choice,
             error="Nhập tiêu đề tối đa 160 ký tự và nội dung bài viết.",
         ), 400
@@ -471,7 +547,7 @@ def save_article(doc, default_category):
         category_id = choose_category(category_choice, title, plain)
     except InvalidCategory as exc:
         return render_template(
-            "editor.html", doc=doc, title=title, content=Markup(html),
+            "editor.html", doc=doc, title=title, content=Markup(editor_content(html, original_html)),
             category_choice=category_choice, error=str(exc),
         ), 400
     if doc is None:
@@ -480,26 +556,146 @@ def save_article(doc, default_category):
         slug = doc["slug"]
         with connect() as con:
             changed = con.execute(
-                "UPDATE documents SET title = ?, html = ?, search_text = ?, category_id = ? WHERE slug = ?",
-                (title, html, search_key(f"{title} {plain}"), category_id, slug),
+                """UPDATE documents
+                   SET title = ?, html = ?, search_text = ?, category_id = ?,
+                       updated_at = CURRENT_TIMESTAMP, revision = revision + 1
+                   WHERE slug = ? AND archived_at IS NULL AND revision = ?""",
+                (title, html, search_key(f"{title} {plain}"), category_id, slug, doc["revision"]),
             ).rowcount
         if not changed:
-            abort(404)
+            abort(409, "Bài đã thay đổi. Hãy tải lại trước khi lưu.")
     return redirect(url_for("article", slug=slug), 303)
+
+
+@app.route("/hd/tai-lieu/<slug>/thong-tin", methods=["GET", "POST"])
+def edit_metadata(slug):
+    require_admin()
+    doc = editable_document(slug)
+    category_choice = existing_category_choice(doc)
+    if request.method == "GET":
+        return render_template("metadata.html", doc=doc, title=doc["title"], category_choice=category_choice)
+
+    require_current_revision(doc)
+    title = request.form.get("title", "").strip()
+    category_choice = request.form.get("category", category_choice)
+    if not title or len(title) > 160:
+        return render_template(
+            "metadata.html", doc=doc, title=title, category_choice=category_choice,
+            error="Nhập tiêu đề tối đa 160 ký tự.",
+        ), 400
+    plain = BeautifulSoup(doc["html"], "html.parser").get_text(" ", strip=True)
+    try:
+        category_id = choose_category(category_choice, title, plain)
+    except InvalidCategory as exc:
+        return render_template(
+            "metadata.html", doc=doc, title=title, category_choice=category_choice, error=str(exc)
+        ), 400
+    with connect() as con:
+        changed = con.execute(
+            """UPDATE documents
+               SET title = ?, search_text = ?, category_id = ?,
+                   updated_at = CURRENT_TIMESTAMP, revision = revision + 1
+               WHERE slug = ? AND archived_at IS NULL AND revision = ?""",
+            (title, search_key(f"{title} {plain}"), category_id, slug, doc["revision"]),
+        ).rowcount
+    if not changed:
+        abort(409, "Bài đã thay đổi. Hãy tải lại trước khi lưu.")
+    flash("Đã cập nhật thông tin bài.")
+    return redirect(url_for("article", slug=slug), 303)
+
+
+@app.get("/hd/quan-ly-bai")
+def manage_documents():
+    require_admin()
+    with connect() as con:
+        documents = con.execute(
+            """SELECT d.slug, d.title, d.kind, d.created, d.updated_at, d.category_id,
+                      d.status, d.archived_at, d.revision, d.replacement_for, c.name AS category_name
+               FROM documents d LEFT JOIN categories c ON c.id = d.category_id
+               WHERE d.status = 'draft' OR d.archived_at IS NOT NULL
+               ORDER BY COALESCE(d.archived_at, d.updated_at, d.created) DESC, d.rowid DESC"""
+        ).fetchall()
+    return render_template(
+        "documents_admin.html",
+        drafts=[doc for doc in documents if doc["archived_at"] is None],
+        archived=[doc for doc in documents if doc["archived_at"] is not None],
+    )
+
+
+@app.post("/hd/tai-lieu/<slug>/xuat-ban")
+def publish(slug):
+    require_admin()
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        doc = con.execute("SELECT * FROM documents WHERE slug = ?", (slug,)).fetchone()
+        if doc is None:
+            abort(404)
+        require_current_revision(doc)
+        if doc["status"] != "draft" or doc["archived_at"]:
+            abort(409, "Chỉ có thể xuất bản bản nháp đang hoạt động.")
+        target = doc["replacement_for"]
+        if target is None:
+            con.execute(
+                """UPDATE documents SET status = 'published', updated_at = CURRENT_TIMESTAMP,
+                       revision = revision + 1 WHERE slug = ?""",
+                (slug,),
+            )
+            target = slug
+        else:
+            changed = con.execute(
+                """UPDATE documents
+                   SET title = ?, kind = ?, html = ?, search_text = ?, category_id = ?,
+                       updated_at = CURRENT_TIMESTAMP, revision = revision + 1
+                   WHERE slug = ? AND status = 'published' AND archived_at IS NULL AND revision = ?""",
+                (doc["title"], doc["kind"], doc["html"], doc["search_text"],
+                 doc["category_id"], target, doc["replacement_revision"]),
+            ).rowcount
+            if not changed:
+                abort(409, "Bài gốc đã thay đổi. Hãy tải lại tệp thay thế từ bài gốc.")
+            con.execute("DELETE FROM documents WHERE slug = ?", (slug,))
+    flash("Đã xuất bản bài.")
+    return redirect(url_for("article", slug=target), 303)
 
 
 @app.post("/hd/tai-lieu/<slug>/xoa")
 def delete(slug):
     require_admin()
+    change_archive_state(slug, archived=True)
+    flash("Đã chuyển bài vào thùng rác.")
+    return redirect(url_for("manage_documents"), 303)
+
+
+@app.post("/hd/tai-lieu/<slug>/khoi-phuc")
+def restore(slug):
+    require_admin()
+    change_archive_state(slug, archived=False)
+    flash("Đã khôi phục bài.")
+    return redirect(url_for("manage_documents"), 303)
+
+
+def change_archive_state(slug, archived):
     with connect() as con:
-        con.execute("DELETE FROM documents WHERE slug = ?", (slug,))
-    return redirect(url_for("library"), 303)
+        doc = con.execute(
+            "SELECT archived_at, revision FROM documents WHERE slug = ?", (slug,)
+        ).fetchone()
+        if doc is None:
+            abort(404)
+        require_current_revision(doc)
+        if bool(doc["archived_at"]) == archived:
+            return
+        changed = con.execute(
+            """UPDATE documents SET archived_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END,
+                   revision = revision + 1 WHERE slug = ? AND revision = ?""",
+            (archived, slug, doc["revision"]),
+        ).rowcount
+        if not changed:
+            abort(409, "Bài đã thay đổi. Hãy tải lại trước khi tiếp tục.")
 
 
 @app.errorhandler(413)
 def too_large(_):
     return render_template(
-        "upload.html", title="", category_choice="auto", error="File vượt giới hạn tải lên 12 MB."
+        "base.html", page_title="Nội dung vượt giới hạn 12 MB",
     ), 413
 
 
@@ -511,6 +707,11 @@ def missing(_):
 @app.errorhandler(403)
 def forbidden(_):
     return render_template("base.html", page_title="Bạn cần đăng nhập quản trị"), 403
+
+
+@app.errorhandler(409)
+def conflict(error):
+    return render_template("base.html", page_title=error.description), 409
 
 
 if __name__ == "__main__":

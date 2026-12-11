@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% set page_title = 'Sửa tên và chuyên mục' %}
+{% block body %}
+<h1>{{ page_title }}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="upload" method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="revision" value="{{ doc.revision }}">
+  <label for="title">Tiêu đề</label>
+  <input id="title" name="title" maxlength="160" value="{{ title }}" required>
+  {% include "category_field.html" %}
+  <div class="actions">
+    <button class="button">Lưu thay đổi</button>
+    <a href="{{ url_for('article', slug=doc.slug) }}">Quay lại bài</a>
+  </div>
+</form>
+{% endblock %}

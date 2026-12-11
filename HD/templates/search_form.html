@@ -1,5 +1,6 @@
+{% set search_label = 'Tìm trong ' ~ category_title if category_filter and category_title else 'Tìm tài liệu' %}
 <form class="search" action="{{ url_for('library') }}" role="search">
   {% if category_filter %}<input type="hidden" name="muc" value="{{ category_filter }}">{% endif %}
-  <input name="q" type="search" maxlength="200" placeholder="Tìm tài liệu…" aria-label="Tìm tài liệu" value="{{ q|default('') }}">
+  <input name="q" type="search" maxlength="200" placeholder="{{ search_label }}…" aria-label="{{ search_label }}" value="{{ q|default('') }}">
   <button>Tìm</button>
 </form>

@@ -1,0 +1,14 @@
+{% macro document_date(timestamp) %}
+  {% if timestamp %}
+    {% set date = timestamp[:10] %}
+    <time datetime="{{ date }}">{{ date[8:10] }}/{{ date[5:7] }}/{{ date[:4] }}</time>
+  {% endif %}
+{% endmacro %}
+
+{% macro document_action(endpoint, doc, label, style="plain", confirmation=None) %}
+<form method="post" action="{{ url_for(endpoint, slug=doc.slug) }}"{% if confirmation %} data-confirm="{{ confirmation }}"{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="revision" value="{{ doc.revision }}">
+  <button class="{{ style }}">{{ label }}</button>
+</form>
+{% endmacro %}

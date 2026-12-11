@@ -1,6 +1,12 @@
 const editor = document.querySelector("[data-editor]");
 if (editor) {
   const content = editor.querySelector("[contenteditable]");
+  const originalImages = new Map(
+    [...content.querySelectorAll("img[data-source-image]")].map((image) => [
+      image.dataset.sourceImage,
+      image.getAttribute("src"),
+    ]),
+  );
   for (const button of editor.querySelectorAll("[data-command]")) {
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => {
@@ -9,7 +15,16 @@ if (editor) {
     });
   }
   editor.addEventListener("submit", () => {
-    editor.elements.html.value = content.innerHTML;
+    const submitted = originalImages.size ? content.cloneNode(true) : content;
+    for (const image of submitted.querySelectorAll("img[data-source-image]")) {
+      const source = originalImages.get(image.dataset.sourceImage);
+      if (source && image.getAttribute("src") === source) {
+        image.removeAttribute("src");
+      } else {
+        image.removeAttribute("data-source-image");
+      }
+    }
+    editor.elements.html.value = submitted.innerHTML;
   });
 }
 

@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% set page_title = 'Sửa bài' if doc else 'Thêm bài' %}
+{% set page_title = 'Sửa nội dung' if doc else 'Soạn bài' %}
 {% block body %}
 <h1>{{ page_title }}</h1>
-{% if not doc %}<p><a href="{{ url_for('upload') }}">Tải Word hoặc Excel để tạo bài</a></p>{% endif %}
+{% if not doc %}<p><a href="{{ url_for('upload', muc=request.args.get('muc') or None) }}">Tải Word hoặc Excel để tạo bài</a></p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <form class="upload editor" method="post" data-editor>
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% if doc %}<input type="hidden" name="revision" value="{{ doc.revision }}">{% endif %}
   <label for="title">Tiêu đề</label>
   <input id="title" name="title" maxlength="160" value="{{ title }}" required>
   {% include "category_field.html" %}
@@ -20,6 +21,6 @@
   </div>
   <article id="editor-content" contenteditable="true" role="textbox" tabindex="0" aria-multiline="true" aria-labelledby="content-label">{{ content }}</article>
   <textarea name="html" hidden></textarea>
-  <button class="button">Lưu bài</button>
+  <button class="button">{{ 'Lưu bản nháp' if not doc or doc.status == 'draft' else 'Lưu thay đổi' }}</button>
 </form>
 {% endblock %}

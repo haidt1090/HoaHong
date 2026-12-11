@@ -59,6 +59,41 @@ def clean_html(html):
     )
 
 
+def editor_sources(html):
+    soup = BeautifulSoup(html, "html.parser")
+    return {
+        str(index): image["src"]
+        for index, image in enumerate(soup.find_all("img", src=True))
+        if image["src"].startswith("data:image/")
+    }
+
+
+def editor_content(html, original_html):
+    if not original_html or "<img" not in html or "<img" not in original_html:
+        return html
+    source_ids = {src: image_id for image_id, src in editor_sources(original_html).items()}
+    soup = BeautifulSoup(html, "html.parser")
+    for image in soup.find_all("img", src=True):
+        image_id = source_ids.get(image["src"])
+        if image_id is not None:
+            image["data-source-image"] = image_id
+    return str(soup)
+
+
+def restore_editor_images(html, original_html):
+    if "data-source-image" not in html:
+        return html
+    sources = editor_sources(original_html)
+    soup = BeautifulSoup(html, "html.parser")
+    for image in soup.find_all("img", attrs={"data-source-image": True}):
+        image_id = image.attrs.pop("data-source-image")
+        if not image.get("src"):
+            if image_id not in sources:
+                raise ConversionError("Ảnh tham chiếu đã thay đổi. Mở lại bài để sửa.")
+            image["src"] = sources[image_id]
+    return str(soup)
+
+
 def excel_html(sheets):
     output = []
     remaining = MAX_CELLS

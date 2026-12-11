@@ -1,17 +1,22 @@
 {% extends "base.html" %}
-{% set page_title = "Tải tài liệu" %}
+{% set page_title = "Thay Word hoặc Excel" if doc else "Tải Word hoặc Excel" %}
 {% block body %}
-<h1>Tải tài liệu</h1>
-<p class="intro">File được chuyển thành trang HTML và thêm vào thư viện.</p>
+<h1>{{ page_title }}</h1>
+{% if doc %}
+<p class="intro">Xem trước bản thay thế trước khi xuất bản. Đường dẫn của <a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a> sẽ được giữ nguyên.</p>
+{% else %}
+<p class="intro">Tệp được chuyển thành bản nháp để bạn xem trước và xuất bản.</p>
+{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <form class="upload" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% if doc %}<input type="hidden" name="revision" value="{{ doc.revision }}">{% endif %}
   <label for="title">Tiêu đề <small>(tùy chọn)</small></label>
   <input id="title" name="title" maxlength="160" value="{{ title }}" placeholder="Mặc định lấy theo tên file">
   {% include "category_field.html" %}
   <label for="file">File Word hoặc Excel</label>
   <input id="file" name="file" type="file" accept=".docx,.xlsx,.xls" required aria-describedby="file-help">
   <p class="hint" id="file-help">.docx, .xlsx hoặc .xls · Tối đa 12 MB</p>
-  <button class="button">Tạo trang tài liệu</button>
+  <button class="button">Lưu bản nháp</button>
 </form>
 {% endblock %}

@@ -67,8 +67,23 @@ a:focus-visible, input:focus-visible, button:focus-visible, summary:focus-visibl
 .button:hover { color: white; background: var(--accent-hover); }
 .actions, .article-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 .article-meta { margin-block: 1rem; }
+.article-actions { margin-block: .85rem; }
+.article-actions form, .documents-archive form { margin: 0; }
+.documents-archive form { flex-shrink: 0; }
+.search-context { margin-block: .75rem; }
+.notice { padding: .65rem .85rem; background: var(--pale); border-left: 3px solid var(--control-border); }
 .plain { background: transparent; border: 0; color: var(--link); text-decoration: underline; padding: 0; }
 .danger { color: var(--danger); }
+.skip-link {
+  position: absolute;
+  top: .5rem;
+  left: .5rem;
+  z-index: 4;
+  transform: translateY(calc(-100% - 1rem));
+  padding: .45rem .75rem;
+  background: var(--surface);
+}
+.skip-link:focus { transform: none; }
 .shell {
   display: grid;
   grid-template-columns: 11rem minmax(0, 1fr);

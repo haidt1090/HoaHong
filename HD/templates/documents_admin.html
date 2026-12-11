@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "document_controls.html" import document_action, document_date with context %}
+{% set page_title = 'Quản lý bài viết' %}
+{% block body %}
+<h1>{{ page_title }}</h1>
+<div class="actions article-actions">
+  <a class="button" href="{{ url_for('upload') }}">Tải Word hoặc Excel</a>
+  <a href="{{ url_for('create') }}">Soạn bài</a>
+</div>
+
+<h2>Bản nháp <span class="count">{{ drafts|length }}</span></h2>
+{% if drafts %}
+<ul class="documents">
+  {% for doc in drafts %}
+  <li>
+    <div>
+      <a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a>
+      <small class="document-category">
+        {% if doc.replacement_for %}Bản thay thế · {% endif %}Cập nhật {{ document_date(doc.updated_at or doc.created) }}
+      </small>
+    </div>
+    <span class="format">{{ doc.kind }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="hint">Chưa có bản nháp.</p>
+{% endif %}
+
+<h2>Thùng rác <span class="count">{{ archived|length }}</span></h2>
+{% if archived %}
+<ul class="documents documents-archive">
+  {% for doc in archived %}
+  <li>
+    <div>
+      <a href="{{ url_for('article', slug=doc.slug) }}">{{ doc.title }}</a>
+      <small class="document-category">
+        {{ 'Bản nháp' if doc.status == 'draft' else 'Bài đã xuất bản' }} · Đưa vào Thùng rác {{ document_date(doc.archived_at) }}
+      </small>
+    </div>
+    {{ document_action('restore', doc, 'Khôi phục', confirmation='Khôi phục bài này và đưa trở lại thư viện công khai?' if doc.status == 'published' else None) }}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="hint">Thùng rác trống.</p>
+{% endif %}
+{% endblock %}
