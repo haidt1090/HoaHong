@@ -12,9 +12,11 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
-Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc và tìm kiếm. Dùng mật khẩu quản trị trong `data/admin-password.txt` để đăng nhập, sau đó chọn **Thêm bài** để soạn trực tiếp hoặc tải Word/Excel. Mở một bài để sửa hoặc xóa. Có thể đặt `HD_ADMIN_PASSWORD` để dùng mật khẩu riêng.
+Mở [thư viện local](http://127.0.0.1:8080/hd/). Ai cũng có thể đọc và tìm kiếm. Tài khoản quản trị local dùng tên đăng nhập `admin` và mật khẩu ban đầu `admin` khi khởi tạo cơ sở dữ liệu. Sau khi đăng nhập, chọn **Thêm bài** để soạn trực tiếp hoặc tải Word/Excel. Mở một bài để sửa hoặc xóa. Chọn **Đổi mật khẩu** để đặt mật khẩu mới.
 
-Dữ liệu nằm trong `data/documents.sqlite3`, được bỏ qua bởi Git. Có thể dùng `HD_PORT` để đổi cổng và `HD_DATA` để đổi thư mục lưu.
+Mục **Giao diện** cho phép đổi cỡ chữ, chiều rộng và màu của trang. Trình duyệt ghi nhớ lựa chọn. Chế độ màu **Tự động** theo cài đặt sáng/tối của thiết bị.
+
+Dữ liệu và mật khẩu đã băm nằm trong `data/documents.sqlite3`, được bỏ qua bởi Git. Có thể dùng `HD_PORT` để đổi cổng và `HD_DATA` để đổi thư mục lưu.
 
 - Word `.docx` giữ nội dung, tiêu đề, danh sách, bảng và ảnh thông dụng. Dùng kiểu Heading trong Word để tạo mục lục. Lưu lại file Word `.doc` thành `.docx` trước khi tải.
 - Excel `.xlsx` và `.xls` hiển thị từng sheet đang hiện. Dòng đầu có dữ liệu trở thành tiêu đề cột. Tính công thức và lưu file trong Excel trước khi tải nếu cần xem kết quả công thức. Bản web tập trung vào giá trị và cấu trúc bảng, nên định dạng, biểu đồ và bố cục in có thể khác bản gốc.
@@ -22,7 +24,7 @@ Dữ liệu nằm trong `data/documents.sqlite3`, được bỏ qua bởi Git. C
 
 ## Docker Compose
 
-Tạo file `.env` ở thư mục này và đặt `HD_ADMIN_PASSWORD` thành mật khẩu quản trị riêng.
+Tạo file `.env` ở thư mục này và đặt `HD_ADMIN_PASSWORD` thành mật khẩu riêng để khởi tạo tài khoản `admin`. Sau đó dùng chức năng **Đổi mật khẩu** trên web để cập nhật.
 
 ```powershell
 docker compose up --build -d

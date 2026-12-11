@@ -8,8 +8,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
-from flask import Flask, abort, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from markupsafe import Markup
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from convert import clean_html, convert, ConversionError
 
@@ -22,7 +23,9 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("HD_SECURE_COOKIE") == "1",
 )
-admin_password = os.environ.get("HD_ADMIN_PASSWORD")
+ADMIN_USERNAME = "admin"
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+host = os.environ.get("HD_HOST", "127.0.0.1")
 data = Path(os.environ.get("HD_DATA", Path(__file__).parent / "data"))
 data.mkdir(parents=True, exist_ok=True)
 database = data / "documents.sqlite3"
@@ -50,12 +53,32 @@ with connect() as con:
         html TEXT NOT NULL, search_text TEXT NOT NULL,
         created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""")
+    con.execute("""CREATE TABLE IF NOT EXISTS admin_account (
+        username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
+        password_version INTEGER NOT NULL DEFAULT 1
+    )""")
+    initial_password = os.environ.get("HD_ADMIN_PASSWORD") or ("admin" if host in LOCAL_HOSTS else "")
+    if initial_password and not con.execute(
+        "SELECT 1 FROM admin_account WHERE username = ?", (ADMIN_USERNAME,)
+    ).fetchone():
+        con.execute(
+            "INSERT OR IGNORE INTO admin_account (username, password_hash) VALUES (?, ?)",
+            (ADMIN_USERNAME, generate_password_hash(initial_password)),
+        )
+
+
+def get_admin_account():
+    with connect() as con:
+        return con.execute(
+            "SELECT password_hash, password_version FROM admin_account WHERE username = ?",
+            (ADMIN_USERNAME,),
+        ).fetchone()
 
 
 @app.after_request
 def headers(response):
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; "
+        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     )
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -74,10 +97,14 @@ def forms():
 
 @app.before_request
 def protect_forms():
+    if session.get("admin"):
+        account = get_admin_account()
+        if not account or session.get("password_version") != account["password_version"]:
+            session.clear()
     if request.method == "POST":
         expected = session.get("csrf")
         supplied = request.form.get("csrf", "")
-        if not expected or not secrets.compare_digest(expected, supplied):
+        if not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
             abort(403)
 
 
@@ -87,11 +114,13 @@ def login():
         return redirect(url_for("library"))
     if request.method == "GET":
         return render_template("login.html")
-    supplied = request.form.get("password", "")
-    if not admin_password or not secrets.compare_digest(admin_password.encode(), supplied.encode()):
-        return render_template("login.html", error="Mật khẩu quản trị chưa đúng."), 401
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    account = get_admin_account()
+    if username != ADMIN_USERNAME or not account or not check_password_hash(account["password_hash"], password):
+        return render_template("login.html", username=username, error="Tên đăng nhập hoặc mật khẩu chưa đúng."), 401
     session.clear()
-    session["admin"] = True
+    session.update(admin=True, password_version=account["password_version"])
     return redirect(url_for("library"), 303)
 
 
@@ -104,6 +133,39 @@ def logout():
 def require_admin():
     if not session.get("admin"):
         abort(403)
+
+
+@app.route("/hd/doi-mat-khau", methods=["GET", "POST"])
+def change_password():
+    require_admin()
+    if request.method == "GET":
+        return render_template("password.html")
+
+    current = request.form.get("current_password", "")
+    new_password = request.form.get("new_password", "")
+    confirmation = request.form.get("confirm_password", "")
+    account = get_admin_account()
+    if not account or session["password_version"] != account["password_version"]:
+        session.clear()
+        abort(403)
+    if not check_password_hash(account["password_hash"], current):
+        return render_template("password.html", error="Mật khẩu hiện tại chưa đúng."), 400
+    if not new_password or new_password != confirmation:
+        return render_template("password.html", error="Nhập mật khẩu mới và xác nhận trùng khớp."), 400
+    with connect() as con:
+        changed = con.execute(
+            """UPDATE admin_account
+               SET password_hash = ?, password_version = password_version + 1
+               WHERE username = ? AND password_version = ?""",
+            (generate_password_hash(new_password), ADMIN_USERNAME, account["password_version"]),
+        ).rowcount
+    if not changed:
+        session.clear()
+        abort(403)
+    session.clear()
+    session.update(admin=True, password_version=account["password_version"] + 1)
+    flash("Đã đổi mật khẩu.")
+    return redirect(url_for("change_password"), 303)
 
 
 @app.get("/")
@@ -244,16 +306,6 @@ def forbidden(_):
 if __name__ == "__main__":
     from waitress import serve
 
-    host = os.environ.get("HD_HOST", "127.0.0.1")
     port = int(os.environ.get("HD_PORT", "8080"))
-    if not admin_password and host in {"127.0.0.1", "localhost", "::1"}:
-        password_file = data / "admin-password.txt"
-        try:
-            with password_file.open("x", encoding="ascii") as output:
-                output.write(secrets.token_urlsafe(18) + "\n")
-        except FileExistsError:
-            pass
-        admin_password = password_file.read_text(encoding="ascii").strip()
-        print("Local admin password is in admin-password.txt under HD_DATA (default: data/).", flush=True)
     print(f"Serving http://{host}:{port}/hd/", flush=True)
     serve(app, host=host, port=port, max_request_body_size=13 * 1024 * 1024)

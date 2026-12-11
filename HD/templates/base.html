@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ page_title|default('Thư viện hướng dẫn') }} · Y Cao Hoa Hồng</title>
+  <script src="{{ url_for('static', filename='appearance.js') }}"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='editor.js') }}" defer></script>
 </head>
 <body>
 <header class="top">
   <div class="bar">
-    <a class="brand" href="{{ url_for('library') }}"><span class="monogram" aria-hidden="true">H</span><span>Y Cao Hoa Hồng<small>Tài liệu hướng dẫn</small></span></a>
+    <a class="brand" href="{{ url_for('library') }}">
+      <span class="brand-mark"><img src="{{ url_for('static', filename='logoYCHH.jpg') }}" width="575" height="532" alt=""></span>
+      <span>Y Cao Hoa Hồng<small>Tài liệu hướng dẫn</small></span>
+    </a>
     <form class="search" action="{{ url_for('library') }}" role="search">
       <input name="q" type="search" maxlength="200" placeholder="Tìm tài liệu…" aria-label="Tìm tài liệu" value="{{ q|default('') }}">
       <button>Tìm</button>
@@ -18,6 +22,7 @@
     <div class="actions">
       {% if session.get('admin') %}
       <a class="button" href="{{ url_for('create') }}">Thêm bài</a>
+      <a href="{{ url_for('change_password') }}">Đổi mật khẩu</a>
       <form method="post" action="{{ url_for('logout') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <button class="plain">Đăng xuất</button>
@@ -29,11 +34,35 @@
   </div>
 </header>
 <div class="shell">
-  <aside>
+  <aside class="navigation">
     {% block sidebar %}
     <nav aria-label="Điều hướng"><a href="{{ url_for('library') }}">Thư viện tài liệu</a></nav>
     {% endblock %}
   </aside>
+  <details class="appearance">
+    <summary>
+      <span>Giao diện</span>
+      <span class="appearance-show" aria-hidden="true">Hiện</span>
+      <span class="appearance-hide" aria-hidden="true">Ẩn</span>
+    </summary>
+    <fieldset>
+      <legend>Cỡ chữ</legend>
+      <label><input type="radio" name="size" value="small"> Nhỏ</label>
+      <label><input type="radio" name="size" value="default" checked> Mặc định</label>
+      <label><input type="radio" name="size" value="large"> Lớn</label>
+    </fieldset>
+    <fieldset>
+      <legend>Chiều rộng</legend>
+      <label><input type="radio" name="width" value="standard" checked> Tiêu chuẩn</label>
+      <label><input type="radio" name="width" value="wide"> Rộng</label>
+    </fieldset>
+    <fieldset>
+      <legend>Màu</legend>
+      <label><input type="radio" name="color" value="auto"> Tự động</label>
+      <label><input type="radio" name="color" value="light" checked> Sáng</label>
+      <label><input type="radio" name="color" value="dark"> Tối</label>
+    </fieldset>
+  </details>
   <main id="noi-dung">
     {% block body %}<h1>{{ page_title }}</h1><p><a href="{{ url_for('library') }}">Về thư viện tài liệu</a></p>{% endblock %}
   </main>
